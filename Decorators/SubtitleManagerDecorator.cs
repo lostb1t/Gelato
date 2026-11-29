@@ -42,6 +42,13 @@ namespace Gelato.Decorators
         /// </summary>
         internal static readonly AsyncLocal<bool> Probing = new();
 
+        /// <summary>
+        /// Set while Gelato downloads a probed row's subtitles. That search is for one file: it
+        /// asks the addon with the file's extras, and neither reads nor leaves the title's
+        /// "nothing found", which stands for the plain request.
+        /// </summary>
+        internal static readonly AsyncLocal<bool> ForProbedRow = new();
+
         public SubtitleManagerDecorator(
             ISubtitleManager inner,
             ILogger<SubtitleManagerDecorator> log,
@@ -108,14 +115,17 @@ namespace Gelato.Decorators
             if (!request.IsAutomated)
                 return _inner.SearchSubtitles(request, cancellationToken);
 
+            var forRow = ForProbedRow.Value;
             if (
                 InProbe(request.MediaPath)
-                || NothingFound(request)
+                || (!forRow && NothingFound(request))
                 || SkipAutomatedSearch(request.MediaPath, request.Language)
             )
                 return Task.FromResult(Array.Empty<RemoteSubtitleInfo>());
 
-            return SearchAndRemember(request, cancellationToken);
+            return forRow
+                ? _inner.SearchSubtitles(request, cancellationToken)
+                : SearchAndRemember(request, cancellationToken);
         }
 
         private async Task<RemoteSubtitleInfo[]> SearchAndRemember(

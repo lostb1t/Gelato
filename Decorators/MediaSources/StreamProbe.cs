@@ -329,6 +329,8 @@ internal sealed class StreamProbe(
 
         _ = Task.Run(async () =>
         {
+            // Local to this task: its searches are for this row's file.
+            SubtitleManagerDecorator.ForProbedRow.Value = true;
             try
             {
                 // A copy from the database, with the stream's own path: the cached instance may

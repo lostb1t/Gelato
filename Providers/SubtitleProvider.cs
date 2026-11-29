@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Gelato.Decorators;
 using Gelato.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -94,9 +95,10 @@ namespace Gelato.Providers
         )
         {
             IReadOnlyList<StremioSubtitle> subs;
-            // The release the search is for. An automated search ("download missing subtitles")
-            // asks once per title instead: its answer is shared by every row, and it is looked up
-            // lazily, only to rank what the addon returned.
+            // The release the search is for. "Download missing subtitles" asks once per title
+            // instead: its answer is shared by every row, and the row is looked up lazily, only to
+            // rank what the addon returned. The download after a probe is for one row, like a
+            // manual search.
             BaseItem? row = null;
             try
             {
@@ -113,7 +115,7 @@ namespace Gelato.Providers
                 }
 
                 SubtitleExtras? extras = null;
-                if (!request.IsAutomated)
+                if (!request.IsAutomated || SubtitleManagerDecorator.ForProbedRow.Value)
                 {
                     row = StreamRow(request.MediaPath);
                     extras = SubtitleExtras.Create(
