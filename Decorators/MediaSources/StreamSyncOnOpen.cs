@@ -105,8 +105,6 @@ internal sealed class StreamSyncOnOpen(
 
     private void SyncAndWait(BaseItem item, Guid userId, StremioUri uri, string cacheKey)
     {
-        var manager = _manager.Value;
-
         // Bug in web UI that calls the detail page twice. So that's why there's a lock.
         _lock
             .RunSingleFlightAsync(
@@ -151,30 +149,8 @@ internal sealed class StreamSyncOnOpen(
                         });
                     }
 
-                    var generation = manager.CacheGeneration;
-                    try
-                    {
-                        var count = await manager
-                            .SyncStreams(item, userId, ct)
-                            .ConfigureAwait(false);
-                        if (count > 0)
-                        {
-                            manager.SetStreamSync(cacheKey, generation);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        manager.SetStreamSyncFailed(cacheKey, generation);
-                        if (IsAddonFailure(ex))
-                        {
-                            // The addon client logged it.
-                            _log.LogDebug(ex, "Failed to sync streams for {Id}", item.Id);
-                        }
-                        else
-                        {
-                            _log.LogError(ex, "Failed to sync streams for {Id}", item.Id);
-                        }
-                    }
+                    await SyncOrRememberFailureAsync(item, userId, cacheKey, ct)
+                        .ConfigureAwait(false);
                 }
             )
             .GetAwaiter()
@@ -182,6 +158,42 @@ internal sealed class StreamSyncOnOpen(
 
         // refresh item
         _libraryManager.GetItemById(item.Id);
+    }
+
+    /// <summary>
+    /// The sync inside the item's single flight. It does not throw: every request that joins the
+    /// flight would get the exception.
+    /// </summary>
+    private async Task SyncOrRememberFailureAsync(
+        BaseItem item,
+        Guid userId,
+        string cacheKey,
+        CancellationToken ct
+    )
+    {
+        var manager = _manager.Value;
+        var generation = manager.CacheGeneration;
+        try
+        {
+            var count = await manager.SyncStreams(item, userId, ct).ConfigureAwait(false);
+            if (count > 0)
+            {
+                manager.SetStreamSync(cacheKey, generation);
+            }
+        }
+        catch (Exception ex)
+        {
+            manager.SetStreamSyncFailed(cacheKey, generation);
+            if (IsAddonFailure(ex))
+            {
+                // The addon client logged it.
+                _log.LogDebug(ex, "Failed to sync streams for {Id}", item.Id);
+            }
+            else
+            {
+                _log.LogError(ex, "Failed to sync streams for {Id}", item.Id);
+            }
+        }
     }
 
     private static bool IsAddonFailure(Exception ex) =>
@@ -194,17 +206,15 @@ internal sealed class StreamSyncOnOpen(
 
         var syncKey = SyncCacheKey(item, userId);
         var syncItemId = (item as Video)?.PrimaryVersionId ?? item.Id;
-        if (!manager.HasStreamSync(syncKey, syncItemId))
+        if (
+            !manager.HasStreamSync(syncKey, syncItemId)
+            && !manager.HasStreamSyncFailed(syncKey, syncItemId)
+        )
         {
             await _lock
                 .RunSingleFlightAsync(
                     item.Id,
-                    async ct =>
-                    {
-                        var generation = manager.CacheGeneration;
-                        if (await manager.SyncStreams(item, userId, ct).ConfigureAwait(false) > 0)
-                            manager.SetStreamSync(syncKey, generation);
-                    }
+                    ct => SyncOrRememberFailureAsync(item, userId, syncKey, ct)
                 )
                 .ConfigureAwait(false);
         }
