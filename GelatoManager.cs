@@ -2473,10 +2473,9 @@ public sealed class GelatoManager(
     /// <remarks>
     /// The mark alone used to decide this, which made the skip permanent. Anything that removed
     /// the added seasons — a library scan on the paths of an older Gelato, a user deleting a
-    /// season — left the mark behind, and from then on neither the task nor opening the series
-    /// rebuilt the tree; only turning the option off and on did. Only the added seasons count: a
-    /// series Gelato merely filled episodes into is looked at on every run, which costs one meta
-    /// request and writes nothing.
+    /// season — left the mark behind, and from then on opening the series did not rebuild the
+    /// tree. Only the added seasons count: a series Gelato merely filled episodes into is synced
+    /// by its page as well. Only the page goes by this: the task syncs every series, marked or not.
     /// </remarks>
     public bool HasExtendedTree(Series series) =>
         (series.Tags?.Contains(TreeSyncedTag, StringComparer.OrdinalIgnoreCase) ?? false)
@@ -2995,7 +2994,7 @@ public sealed class GelatoManager(
                     from.Key
                 );
 
-                // Without the mark the sync task and the series page fill its slots again.
+                // Without the mark the series page fills its slots again, as the sync task does.
                 if (other is not null && IsLocalSeries(other))
                     ClearTreeSyncedTag(other, ct);
             }
@@ -3352,11 +3351,7 @@ public sealed class GelatoManager(
                 )
                 .OfType<Series>()
                 .Where(s =>
-                    !s.HasStremioId()
-                    && (
-                        !string.IsNullOrWhiteSpace(s.GetProviderId("Imdb"))
-                        || !string.IsNullOrWhiteSpace(s.GetProviderId("Tmdb"))
-                    )
+                    !s.HasStremioId() && GelatoStremioProvider.HasMetaId(s.ProviderIds)
                 )
                 .ToList()
             : [];
@@ -3528,28 +3523,21 @@ public sealed class GelatoManager(
             .Where(s =>
                 !s.HasStremioId()
                 && s.Status != SeriesStatus.Continuing // continuing handled in pass 2
-                && (
-                    !string.IsNullOrWhiteSpace(s.GetProviderId("Imdb"))
-                    || !string.IsNullOrWhiteSpace(s.GetProviderId("Tmdb"))
-                )
+                && GelatoStremioProvider.HasMetaId(s.ProviderIds)
             )
             .ToList();
 
-        // A series that has its tree is not synced again, but a file can have arrived for a slot
-        // Gelato filled.
-        var extendedSeries = localSeries.Where(HasExtendedTree).ToList();
-        foreach (var series in extendedSeries)
+        // A series that has its tree is synced like any other: an ended show still gets back an
+        // episode whose file was removed, and what its meta has gained since. Its shadowed
+        // episodes go first, which needs no meta.
+        foreach (var series in localSeries.Where(HasExtendedTree))
         {
             ct.ThrowIfCancellationRequested();
             RemoveShadowedEpisodes(series, ct);
         }
 
-        localSeries = localSeries.Except(extendedSeries).ToList();
-
-        // Not only new ones: a series whose tree is being rebuilt, or that only had episodes
-        // filled in, is not marked yet and comes back on every run.
         _log.LogInformation(
-            "SyncSeriesTrees: {Count} local (non-gelato, non-continuing) series without an extended tree to check.",
+            "SyncSeriesTrees: {Count} local (non-gelato, non-continuing) series to check.",
             localSeries.Count
         );
         var extended = 0;
@@ -3580,9 +3568,9 @@ public sealed class GelatoManager(
                         .ConfigureAwait(false);
                     extended++;
 
-                    // Mark as synced so we skip on future runs. A series whose tree was rebuilt
-                    // after it lost its seasons carries the mark already; adding it twice would
-                    // show the tag twice on the item. The series came from the database, so the
+                    // Mark as synced, so the series page leaves the tree alone. A series synced
+                    // before carries the mark already; adding it twice would show the tag twice
+                    // on the item. The series came from the database, so the
                     // library manager's copy is the one from before the mark: register it, or
                     // the series page keeps extending the tree it already has, and the clean-up
                     // would later write the unmarked copy back.
@@ -3618,7 +3606,7 @@ public sealed class GelatoManager(
 
         if (localSeries.Count > 0)
             _log.LogInformation(
-                "SyncSeriesTrees: local series extended: {Extended}, no meta: {NoMeta}, failed: {Failed}, being scanned: {Scanned}.",
+                "SyncSeriesTrees: local series synced: {Extended}, no meta: {NoMeta}, failed: {Failed}, being scanned: {Scanned}.",
                 extended,
                 localSeries.Count - extended - failed - scanned,
                 failed,
@@ -3659,7 +3647,7 @@ public sealed class GelatoManager(
 
         // With no episode to remove the rest still runs: a season Gelato added can be left empty,
         // when its episodes went back to the Gelato series they were taken from, and the mark has
-        // to go, since it is what makes the sync task and the series page skip the series.
+        // to go, since it is what makes the series page skip the series.
         var virtualEpIds = virtualEpisodes.Select(e => e.Id).ToHashSet();
         var seasonsWithRemainingEpisodes = allEpisodes
             .Where(ep => !virtualEpIds.Contains(ep.Id))
