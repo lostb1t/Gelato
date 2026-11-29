@@ -591,6 +591,14 @@ public static class ActionContextExtensions
         ctx?.GetActionName() is { } actionName && PlaybackInfoActionNames.Contains(actionName);
 
     /// <summary>
+    /// Whether the request is one that plays the item: playback info or a video stream. Not a
+    /// download: a client downloading everything must not take the place of someone pressing play.
+    /// </summary>
+    public static bool IsPlaybackRequest(this HttpContext ctx) =>
+        ctx.IsPlaybackInfoAction()
+        || ctx.GetActionName() is "GetVideoStream" or "GetVideoStreamByContainer";
+
+    /// <summary>
     /// Whether the action answers with the item's media sources whatever the request asks for:
     /// the item itself (Jellyfin builds it with every field) and its playback info. Listing
     /// them is what syncs a movie's or an episode's streams.

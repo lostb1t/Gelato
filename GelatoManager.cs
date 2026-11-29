@@ -84,14 +84,37 @@ public sealed class GelatoManager(
     /// Whether the streams behind the key were synced within StreamTTL and the movie/episode was
     /// not reset since (<see cref="ResetStreamSync"/>).
     /// </summary>
-    public bool HasStreamSync(string guid, Guid itemId)
+    public bool HasStreamSync(string guid, Guid itemId) =>
+        IsSinceReset(GelatoCache.StreamSync, guid, itemId);
+
+    private bool IsSinceReset(CacheRegion region, string guid, Guid itemId)
     {
-        if (!cache.TryGet(GelatoCache.StreamSync, guid, out long syncedAt))
+        if (!cache.TryGet(region, guid, out long setAt))
             return false;
 
         return !cache.TryGet(GelatoCache.StreamSyncReset, itemId.ToString(), out long resetAt)
-            || syncedAt > resetAt;
+            || setAt > resetAt;
     }
+
+    /// <summary>
+    /// Remembers for a minute that the sync behind the key failed, unless a save came in since
+    /// it started, as <see cref="SetStreamSync"/>.
+    /// </summary>
+    public void SetStreamSyncFailed(string guid, int generation) =>
+        cache.Set(
+            GelatoCache.StreamSyncFailed,
+            guid,
+            Interlocked.Increment(ref _streamSyncSeq),
+            GelatoCache.StreamSyncFailed.Ttl,
+            generation
+        );
+
+    /// <summary>
+    /// Whether the sync behind the key failed a moment ago and the movie/episode was not reset
+    /// since (<see cref="ResetStreamSync"/>).
+    /// </summary>
+    public bool HasStreamSyncFailed(string guid, Guid itemId) =>
+        IsSinceReset(GelatoCache.StreamSyncFailed, guid, itemId);
 
     /// <summary>
     /// Makes the next visit of the movie/episode sync its streams again, for every user: after

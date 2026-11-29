@@ -48,6 +48,13 @@ public sealed class GelatoCache(ItemWriteCounter writes, ILogger<GelatoCache> lo
     /// <summary>Which titles' streams were synced and when (<c>StreamTTL</c>).</summary>
     public static readonly CacheRegion StreamSync = new("stream-sync", TimeSpan.FromMinutes(5), true);
 
+    /// <summary>The stream syncs that failed, and are left alone for a while.</summary>
+    public static readonly CacheRegion StreamSyncFailed = new(
+        "stream-sync-failed",
+        TimeSpan.FromMinutes(1),
+        true
+    );
+
     /// <summary>The library folder lookups and the seed-file warnings that go with them.</summary>
     public static readonly CacheRegion Folders = new("folders", TimeSpan.FromSeconds(10), true);
 
@@ -100,6 +107,7 @@ public sealed class GelatoCache(ItemWriteCounter writes, ILogger<GelatoCache> lo
     [
         Addon,
         StreamSync,
+        StreamSyncFailed,
         Folders,
         RemuxDb,
         IntroDb,

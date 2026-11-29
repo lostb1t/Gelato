@@ -95,7 +95,8 @@ internal sealed class VersionList(
         }
         else if (uri is not null && !isStreamRow && !manager.HasStreamSync(cacheKey, syncItemId))
         {
-            decorator.Sync.SyncNow(item, userId, uri, cacheKey);
+            var playback = _http.ReadRequest(ctx => ctx.IsPlaybackRequest(), false);
+            decorator.Sync.SyncNow(item, userId, uri, cacheKey, playback);
         }
 
         var itemId = item.Id.ToString("N", CultureInfo.InvariantCulture);

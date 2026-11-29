@@ -103,11 +103,17 @@ public class StremioAddonClient(string baseUrl, IHttpClientFactory http, ILogger
         // A non-success status was logged above; the exception only carries it to the caller.
         catch (Exception ex) when (ex is not HttpRequestException { StatusCode: not null })
         {
+            // A timeout or a refused connection says all it has to in its message: with the stack
+            // trace, an addon that was down filled the log by the hundred megabytes.
+            var unreachable = ex is HttpRequestException or TaskCanceledException;
+            // "An error occurred while sending the request" names its cause only further in.
+            var cause = ex.GetBaseException();
             log.LogError(
-                ex,
-                "GetJsonAsync: error fetching or parsing {Resource} from {Addon}",
+                unreachable ? null : ex,
+                "GetJsonAsync: error fetching or parsing {Resource} from {Addon}: {Error}",
                 resource,
-                Redact.Url(baseUrl)
+                Redact.Url(baseUrl),
+                cause == ex ? ex.Message : $"{ex.Message} ({cause.Message})"
             );
             throw;
         }

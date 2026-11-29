@@ -11,6 +11,11 @@ namespace Gelato.Decorators.MediaSources;
 /// Syncs a movie's or an episode's streams from the addon when its page opens, or ahead of a
 /// pre-probe, once per <see cref="SyncCacheKey"/> until the stream cache expires.
 /// </summary>
+/// <remarks>
+/// A request waits for its sync on its own thread, so only <see cref="Slots"/> of them may wait at
+/// once, and as many playback requests besides: a client asking for thousands of items had every
+/// thread waiting on the addon, and the server stopped answering.
+/// </remarks>
 internal sealed class StreamSyncOnOpen(
     ILibraryManager libraryManager,
     ILogger<MediaSourceManagerDecorator> log,
@@ -24,6 +29,17 @@ internal sealed class StreamSyncOnOpen(
     private readonly Lazy<SubtitleProvider> _subtitleProvider = subtitleProvider;
     private readonly KeyLock _lock = new();
 
+    private static readonly int Slots = Math.Max(8, Environment.ProcessorCount);
+
+    private const long SkipWarningInterval = 60_000;
+
+    private readonly SemaphoreSlim _pageSlots = new(Slots, Slots);
+
+    // Their own, so pressing play still syncs while many pages are loading.
+    private readonly SemaphoreSlim _playbackSlots = new(Slots, Slots);
+
+    private long _lastSkipWarning = -SkipWarningInterval;
+
     internal static string SyncCacheKey(BaseItem item, Guid userId)
     {
         var syncItemId = (item as Video)?.PrimaryVersionId ?? item.Id;
@@ -33,9 +49,61 @@ internal sealed class StreamSyncOnOpen(
 
     /// <summary>
     /// Syncs the item's streams for the user, once at a time per item, and waits for it: the
-    /// version list built next lists what the sync wrote.
+    /// version list built next lists what the sync wrote. Skipped, so the list has what the
+    /// library holds, when <see cref="Slots"/> requests are waiting for a sync already, and,
+    /// unless the request is for playback, when the item's sync failed a moment ago.
     /// </summary>
-    internal void SyncNow(BaseItem item, Guid userId, StremioUri uri, string cacheKey)
+    internal void SyncNow(
+        BaseItem item,
+        Guid userId,
+        StremioUri uri,
+        string cacheKey,
+        bool playback
+    )
+    {
+        var syncItemId = (item as Video)?.PrimaryVersionId ?? item.Id;
+        if (!playback && _manager.Value.HasStreamSyncFailed(cacheKey, syncItemId))
+        {
+            return;
+        }
+
+        var slots = playback ? _playbackSlots : _pageSlots;
+        if (!slots.Wait(0))
+        {
+            WarnSkipped(item.Id);
+            return;
+        }
+
+        try
+        {
+            SyncAndWait(item, userId, uri, cacheKey);
+        }
+        finally
+        {
+            slots.Release();
+        }
+    }
+
+    /// <summary>One warning a minute: the skips come hundreds at a time.</summary>
+    private void WarnSkipped(Guid id)
+    {
+        _log.LogDebug("Not syncing streams for {Id}: too many syncs at once", id);
+
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _lastSkipWarning);
+        if (
+            now - last >= SkipWarningInterval
+            && Interlocked.CompareExchange(ref _lastSkipWarning, now, last) == last
+        )
+        {
+            _log.LogWarning(
+                "{Slots} stream syncs are running, further items are listed without one",
+                Slots
+            );
+        }
+    }
+
+    private void SyncAndWait(BaseItem item, Guid userId, StremioUri uri, string cacheKey)
     {
         var manager = _manager.Value;
 
@@ -71,6 +139,11 @@ internal sealed class StreamSyncOnOpen(
                                     )
                                     .ConfigureAwait(false);
                             }
+                            catch (Exception ex) when (IsAddonFailure(ex))
+                            {
+                                // The addon client logged it.
+                                _log.LogDebug(ex, "Subtitle prewarm failed for {Uri}", uri);
+                            }
                             catch (Exception ex)
                             {
                                 _log.LogWarning(ex, "Subtitle prewarm failed for {Uri}", uri);
@@ -78,9 +151,9 @@ internal sealed class StreamSyncOnOpen(
                         });
                     }
 
+                    var generation = manager.CacheGeneration;
                     try
                     {
-                        var generation = manager.CacheGeneration;
                         var count = await manager
                             .SyncStreams(item, userId, ct)
                             .ConfigureAwait(false);
@@ -91,7 +164,16 @@ internal sealed class StreamSyncOnOpen(
                     }
                     catch (Exception ex)
                     {
-                        _log.LogError(ex, "Failed to sync streams for {Id}", item.Id);
+                        manager.SetStreamSyncFailed(cacheKey, generation);
+                        if (IsAddonFailure(ex))
+                        {
+                            // The addon client logged it.
+                            _log.LogDebug(ex, "Failed to sync streams for {Id}", item.Id);
+                        }
+                        else
+                        {
+                            _log.LogError(ex, "Failed to sync streams for {Id}", item.Id);
+                        }
                     }
                 }
             )
@@ -101,6 +183,9 @@ internal sealed class StreamSyncOnOpen(
         // refresh item
         _libraryManager.GetItemById(item.Id);
     }
+
+    private static bool IsAddonFailure(Exception ex) =>
+        ex is HttpRequestException or TaskCanceledException;
 
     /// <summary>The sync <see cref="SyncNow"/> runs, when the item's streams are not synced.</summary>
     internal async Task SyncIfDueAsync(BaseItem item, Guid userId)
