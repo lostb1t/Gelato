@@ -1239,7 +1239,7 @@ public class StremioMeta
         {
             var digital = GetDigitalReleaseDate();
             if (digital.HasValue)
-                return digital.Value.AddDays(bufferDays) <= now;
+                return digital.Value.ToUniversalTime().AddDays(bufferDays) <= now;
 
             // No digital release date: the rule GelatoManager.IntoBaseItem writes into EndDate for
             // the library listing filter. Falling through to the generic premiere check below made
@@ -1249,13 +1249,14 @@ public class StremioMeta
 
         if (Released.HasValue)
         {
-            return Released.Value.AddDays(bufferDays) <= now;
+            // A date with an offset is read as the server's local time.
+            return Released.Value.ToUniversalTime().AddDays(bufferDays) <= now;
         }
 
         // Check FirstAired for TV episodes
         if (FirstAired.HasValue)
         {
-            return FirstAired.Value.AddDays(bufferDays) <= now;
+            return FirstAired.Value.ToUniversalTime().AddDays(bufferDays) <= now;
         }
 
         if (Status is not null)

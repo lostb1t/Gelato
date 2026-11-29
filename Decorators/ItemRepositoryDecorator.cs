@@ -111,7 +111,7 @@ public sealed class GelatoItemRepository(
 
         if (!hasIncludeTypes || includeTypes.Contains(BaseItemKind.BoxSet))
         {
-            var thin = GetThinCollections(DateTime.Today.AddDays(-bufferDays)).Ids;
+            var thin = GetThinCollections(ReleaseCutoff(bufferDays)).Ids;
             if (thin.Length > 0)
                 filter.ExcludeItemIds = [.. filter.ExcludeItemIds, .. thin];
         }
@@ -153,7 +153,7 @@ public sealed class GelatoItemRepository(
         // StremioMeta.IsReleased reads it for the addon search. Adding the days to the cutoff
         // instead of subtracting them listed items that many days *before* their release: a buffer
         // of 120 put a film premiering in 89 days into the library.
-        var unreleased = GetUnreleasedGelatoIds(DateTime.Today.AddDays(-bufferDays));
+        var unreleased = GetUnreleasedGelatoIds(ReleaseCutoff(bufferDays));
         if (unreleased.Length > 0)
             filter.ExcludeItemIds = [.. filter.ExcludeItemIds, .. unreleased];
 
@@ -248,7 +248,19 @@ public sealed class GelatoItemRepository(
     /// response.
     /// </summary>
     public IReadOnlySet<Guid> GetUnreleasedIds(int bufferDays) =>
-        GetUnreleased(DateTime.Today.AddDays(-bufferDays)).Set;
+        GetUnreleased(ReleaseCutoff(bufferDays)).Set;
+
+    /// <summary>
+    /// A title is released once its release instant, plus the buffer, has passed, as
+    /// <c>StremioMeta.IsReleased</c> reads it for the addon search. Release dates carry a time
+    /// (<c>00:00:00.005</c>, an air time), so a cutoff at midnight hid them for the whole release
+    /// day. Cut to the minute, so that the sets kept for a cutoff serve more than one listing.
+    /// </summary>
+    private static DateTime ReleaseCutoff(int bufferDays)
+    {
+        var now = DateTime.UtcNow;
+        return now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMinute)).AddDays(-bufferDays);
+    }
 
     /// <summary>
     /// Makes the next listing read the unreleased set again, whatever was written since.
@@ -264,7 +276,7 @@ public sealed class GelatoItemRepository(
     // Every listing asks for the set, a home screen about twenty times, and reading it walks
     // every movie, series, season and episode (15 to 17 ms on a library of 4.7k), for a set that
     // changes a few times a day. It is kept until the next item write (ItemWriteCounter), the
-    // next day or another buffer (both move the cutoff), and a saved configuration or a purge
+    // next minute or another buffer (both move the cutoff), and a saved configuration or a purge
     // (GelatoManager.ClearCache). The count is taken before the query: a write that lands while
     // it runs leaves the answer stored under a count that is no longer current, so the next
     // listing reads again. Neither the array nor the set is ever changed after it is stored.
@@ -299,7 +311,7 @@ public sealed class GelatoItemRepository(
     public IReadOnlySet<Guid> GetThinCollectionIds()
     {
         var bufferDays = GelatoPlugin.Instance?.Configuration.FilterUnreleasedBufferDays ?? 0;
-        return GetThinCollections(DateTime.Today.AddDays(-bufferDays)).Set;
+        return GetThinCollections(ReleaseCutoff(bufferDays)).Set;
     }
 
     private sealed record ThinCollections(long Cutoff, long Version, Guid[] Ids, HashSet<Guid> Set);
@@ -339,7 +351,7 @@ public sealed class GelatoItemRepository(
                 new InternalItemsQuery
                 {
                     IncludeItemTypes = PremiereFilterMediaKinds,
-                    // MinEndDate is inclusive; items released on the cutoff itself stay listed.
+                    // MinEndDate is inclusive; items released at the cutoff itself stay listed.
                     MinEndDate = cutoff.AddTicks(1),
                     HasAnyProviderId = new Dictionary<string, string>
                     {
