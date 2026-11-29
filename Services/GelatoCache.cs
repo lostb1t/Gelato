@@ -103,6 +103,13 @@ public sealed class GelatoCache(ItemWriteCounter writes, ILogger<GelatoCache> lo
     /// <summary>The binge group each user's next episode follows.</summary>
     public static readonly CacheRegion BingeGroups = new("binge-groups", TimeSpan.FromHours(24), false);
 
+    /// <summary>The stream row that plays instead of one a sync removed.</summary>
+    public static readonly CacheRegion ReplacedRows = new(
+        "replaced-rows",
+        TimeSpan.FromHours(24),
+        false
+    );
+
     private static readonly CacheRegion[] AllRegions =
     [
         Addon,
@@ -121,6 +128,7 @@ public sealed class GelatoCache(ItemWriteCounter writes, ILogger<GelatoCache> lo
         Probes,
         SeriesSync,
         BingeGroups,
+        ReplacedRows,
     ];
 
     /// <summary>

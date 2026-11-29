@@ -938,6 +938,72 @@ public static class ActionContextExtensions
         return true;
     }
 
+    /// <summary>
+    /// Whether the request reads, plays or reports a playback: a GET, playback info or one of the
+    /// playback reports.
+    /// </summary>
+    public static bool IsPlayOrReadRequest(this ActionExecutingContext ctx) =>
+        HttpMethods.IsGet(ctx.HttpContext.Request.Method)
+        || HttpMethods.IsHead(ctx.HttpContext.Request.Method)
+        || ctx.HttpContext.IsPlaybackInfoAction()
+        || ctx.NamesSourceAsItem();
+
+    /// <summary>A download or a playback report, whose media source Jellyfin looks up as an item.</summary>
+    public static bool NamesSourceAsItem(this ActionExecutingContext ctx) =>
+        ctx.GetActionName() is { } name
+        && (
+            name == "GetDownload"
+            || name.StartsWith("ReportPlayback", StringComparison.Ordinal)
+            || name.StartsWith("OnPlayback", StringComparison.Ordinal)
+        );
+
+    /// <summary>
+    /// <see cref="RedirectGuids"/> for a stream row a sync replaced: the item a request names, as
+    /// an argument or in a report's body, and with <paramref name="sources"/> its media source.
+    /// </summary>
+    public static void RedirectReplacedRows(
+        this ActionExecutingContext ctx,
+        Func<Guid, Guid?> map,
+        bool sources
+    )
+    {
+        string? Source(object? value) =>
+            sources && value is string s && Guid.TryParse(s, out var id) && map(id) is { } to
+                ? to.ToString("N")
+                : null;
+
+        foreach (var (key, value) in ctx.ActionArguments.ToList())
+        {
+            if (value is Guid guid)
+            {
+                if (map(guid) is { } to)
+                    ctx.ActionArguments[key] = to;
+            }
+            else if (
+                key.EndsWith("mediaSourceId", StringComparison.OrdinalIgnoreCase)
+                && Source(value) is { } source
+            )
+            {
+                ctx.ActionArguments[key] = source;
+            }
+            else if (value is not (null or string or ValueType or Array))
+            {
+                var type = value.GetType();
+                if (
+                    type.GetProperty("MediaSourceId") is { CanWrite: true } sourceProp
+                    && Source(sourceProp.GetValue(value)) is { } bodySource
+                )
+                    sourceProp.SetValue(value, bodySource);
+                if (
+                    type.GetProperty("ItemId") is { CanWrite: true } itemProp
+                    && itemProp.GetValue(value) is Guid itemId
+                    && map(itemId) is { } to
+                )
+                    itemProp.SetValue(value, to);
+            }
+        }
+    }
+
     public static void ReplaceGuid(this ActionExecutingContext ctx, Guid value)
     {
         var rd = ctx.RouteData.Values;

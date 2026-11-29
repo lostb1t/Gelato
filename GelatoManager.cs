@@ -2061,6 +2061,7 @@ public sealed class GelatoManager(
         // before they are deleted keeps Jellyfin from saving the movie once per deleted row.
         LinkVersions(video, kept, ct);
         AdoptWatchState(video, kept.Where(r => legacyRows.Contains(r.Id)).ToList());
+        RememberReplacedRows(toDelete, upsertedStreams);
         DeleteStreamRows(video, toDelete, ct);
 
         upsertedStreams.Add(video);
@@ -2115,6 +2116,91 @@ public sealed class GelatoManager(
             rowEpisode.IndexNumber = episode.IndexNumber;
             rowEpisode.ParentIndexNumber = episode.ParentIndexNumber;
         }
+    }
+
+    /// <summary>
+    /// A sync deletes the rows of the links the addon no longer lists, while clients keep their ids
+    /// from the list they fetched. Each is remembered with the row that plays instead
+    /// (<see cref="ReplacementFor"/>): the new link to the same file, else the first stream of the
+    /// same binge group (service, resolution, release group), else the addon's first.
+    /// </summary>
+    private void RememberReplacedRows(
+        IReadOnlyCollection<Video> removed,
+        IReadOnlyList<Video> synced
+    )
+    {
+        foreach (var old in removed)
+        {
+            // Of several links to the file, the one under the same stream name: another one may be
+            // another debrid service's.
+            var group = old.GelatoData<string>("bingeGroup");
+            var next =
+                synced
+                    .Where(row => IsSameFile(old, row))
+                    .OrderByDescending(row =>
+                        row.GelatoData<string>("name") == old.GelatoData<string>("name")
+                    )
+                    .FirstOrDefault()
+                ?? synced.FirstOrDefault(row =>
+                    group is not null && row.GelatoData<string>("bingeGroup") == group
+                )
+                ?? synced.FirstOrDefault();
+            if (next is not null)
+                cache.Set(GelatoCache.ReplacedRows, old.Id.ToString("N"), next.Id);
+        }
+    }
+
+    /// <summary>
+    /// Whether two rows are links to one file: the same file of a torrent, or the same file name
+    /// and size where the torrent does not tell.
+    /// </summary>
+    private static bool IsSameFile(Video a, Video b)
+    {
+        var hashA = a.GelatoData<string>("infoHash");
+        var hashB = b.GelatoData<string>("infoHash");
+        if (hashA is not null && hashB is not null)
+        {
+            if (hashA != hashB)
+                return false;
+            if (a.GelatoData<int?>("fileIdx") is { } idx && b.GelatoData<int?>("fileIdx") is { } other)
+                return idx == other;
+        }
+
+        return a.GelatoData<string>("filename") is { } name
+            && name == b.GelatoData<string>("filename")
+            && a.GelatoData<long?>("videoSize") is { } size
+            && size == b.GelatoData<long?>("videoSize");
+    }
+
+    /// <summary>
+    /// The row to use for a stream row a sync removed (<see cref="RememberReplacedRows"/>), over
+    /// as many syncs as there were. Null for any id that still has an item, and for a user who does not
+    /// have the new row: its link may be another user's addon's.
+    /// </summary>
+    public Guid? ReplacementFor(Guid id, Guid userId)
+    {
+        if (
+            !cache.TryGet(GelatoCache.ReplacedRows, id.ToString("N"), out Guid next)
+            || libraryManager.GetItemById(id) is not null
+        )
+            return null;
+
+        // Bounded: a link the addon goes back to gets its first id again, and then another.
+        for (var i = 0; i < 100; i++)
+        {
+            if (libraryManager.GetItemById(next) is { } row)
+            {
+                return
+                    userId == Guid.Empty
+                    || (row.GelatoData<List<Guid>>("userIds")?.Contains(userId) ?? false)
+                    ? next
+                    : null;
+            }
+            if (!cache.TryGet(GelatoCache.ReplacedRows, next.ToString("N"), out next))
+                break;
+        }
+
+        return null;
     }
 
     /// <summary>
