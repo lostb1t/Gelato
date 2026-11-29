@@ -34,6 +34,7 @@ public sealed class MediaSourceManagerDecorator : IMediaSourceManager
 {
     private readonly IMediaSourceManager _inner;
     private readonly IHttpContextAccessor _http;
+    private readonly Lazy<GelatoManager> _manager;
 
     public MediaSourceManagerDecorator(
         IMediaSourceManager inner,
@@ -59,6 +60,7 @@ public sealed class MediaSourceManagerDecorator : IMediaSourceManager
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         ArgumentNullException.ThrowIfNull(log);
+        _manager = manager;
         _http = http ?? throw new ArgumentNullException(nameof(http));
         ArgumentNullException.ThrowIfNull(mediaSegmentManager);
         ArgumentNullException.ThrowIfNull(libraryManager);
@@ -208,7 +210,15 @@ public sealed class MediaSourceManagerDecorator : IMediaSourceManager
     ) =>
         _inner.GetMediaSource(
             item,
-            mediaSourceId,
+            // Subtitles of a version a stream sync replaced since the client listed it.
+            Guid.TryParse(mediaSourceId, out var id)
+            && _manager.Value.ReplacementFor(
+                id,
+                _http.ReadRequest(ctx => ctx.TryGetUserId(out var u) ? u : Guid.Empty, Guid.Empty)
+            )
+                is { } replacement
+                ? replacement.ToString("N")
+                : mediaSourceId,
             liveStreamId,
             enablePathSubstitution,
             cancellationToken

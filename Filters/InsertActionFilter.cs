@@ -34,6 +34,16 @@ public class InsertActionFilter(
         // KeepMediaSourceId), taken after the ids below are redirected.
         Task<ActionExecutedContext> next()
         {
+            // A client plays the version it listed, whose row a stream sync may have replaced
+            // since. Not for writes: deleting a version that is gone must not delete another.
+            if (ctx.IsPlayOrReadRequest())
+            {
+                var asking = ctx.TryGetUserId(out var id) ? id : Guid.Empty;
+                ctx.RedirectReplacedRows(
+                    row => manager.ReplacementFor(row, asking),
+                    ctx.NamesSourceAsItem()
+                );
+            }
             KeepMediaSourceId(ctx);
             return inner();
         }

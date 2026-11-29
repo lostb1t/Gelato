@@ -558,25 +558,40 @@ internal sealed class PlaybackPreparation(
     /// The source with the id, or the first one. A movie/episode's first stream is listed with
     /// the movie's id and names its row in the ETag only, so a row id a client kept from an
     /// earlier list is looked for there too. That source then answers under the row's id:
-    /// Jellyfin picks the source to play out of the answer by the id that was asked for.
+    /// Jellyfin picks the source to play out of the answer by the id that was asked for. So does
+    /// the source that plays instead of a row a sync removed
+    /// (<see cref="GelatoManager.ReplacementFor"/>).
     /// </summary>
-    private static MediaSourceInfo? SelectByIdOrFirst(IReadOnlyList<MediaSourceInfo> list, Guid? id)
+    private MediaSourceInfo? SelectByIdOrFirst(IReadOnlyList<MediaSourceInfo> list, Guid? id)
     {
         if (!id.HasValue)
             return list.FirstOrDefault();
 
         var target = id.Value;
 
-        var byId = list.FirstOrDefault(s =>
-            !string.IsNullOrEmpty(s.Id) && Guid.TryParse(s.Id, out var g) && g == target
-        );
+        var byId = Find(s => s.Id, target);
         if (byId is not null)
             return byId;
 
-        var byRow = list.FirstOrDefault(s => Guid.TryParse(s.ETag, out var g) && g == target);
+        var byRow = Find(s => s.ETag, target);
         if (byRow is not null)
+        {
             byRow.Id = byRow.ETag;
+            return byRow;
+        }
 
-        return byRow ?? list.FirstOrDefault();
+        if (
+            _manager.Value.ReplacementFor(target, Guid.Empty) is { } replacement
+            && (Find(s => s.ETag, replacement) ?? Find(s => s.Id, replacement)) is { } moved
+        )
+        {
+            moved.Id = target.ToString("N", CultureInfo.InvariantCulture);
+            return moved;
+        }
+
+        return list.FirstOrDefault();
+
+        MediaSourceInfo? Find(Func<MediaSourceInfo, string?> key, Guid wanted) =>
+            list.FirstOrDefault(s => Guid.TryParse(key(s), out var g) && g == wanted);
     }
 }
