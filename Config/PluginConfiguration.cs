@@ -69,6 +69,32 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool HideUnplayedSearchTitles { get; set; } = false;
 
     /// <summary>
+    /// A title put into the library because someone opened it from search is listed only for the
+    /// users who opened it from search: the library views, home screen rows and counts of everyone
+    /// else leave it out, also after it has been played. Search still finds it for everyone. A
+    /// catalog that imports the title makes it public.
+    /// </summary>
+    public bool PrivateSearchTitles { get; set; } = false;
+
+    /// <summary>
+    /// How many seconds a request to the Stremio addon may take before Gelato gives up. A
+    /// self-hosted addon that searches torrent indexers can need more than the default.
+    /// </summary>
+    public int AddonTimeoutSeconds { get; set; } = DefaultAddonTimeoutSeconds;
+
+    public const int DefaultAddonTimeoutSeconds = 30;
+    public const int MinAddonTimeoutSeconds = 5;
+    public const int MaxAddonTimeoutSeconds = 600;
+
+    /// <summary><see cref="AddonTimeoutSeconds"/>, kept within its bounds.</summary>
+    public TimeSpan GetAddonTimeout() =>
+        TimeSpan.FromSeconds(
+            AddonTimeoutSeconds <= 0
+                ? DefaultAddonTimeoutSeconds
+                : Math.Clamp(AddonTimeoutSeconds, MinAddonTimeoutSeconds, MaxAddonTimeoutSeconds)
+        );
+
+    /// <summary>
     /// How many days a title opened from search stays hidden before it is removed. Not on the
     /// settings page: a fixed age that only the tests change.
     /// </summary>
@@ -277,6 +303,8 @@ public class UserConfig
             FilterUnreleased = baseConfig.FilterUnreleased,
             FilterUnreleasedBufferDays = baseConfig.FilterUnreleasedBufferDays,
             HideUnplayedSearchTitles = baseConfig.HideUnplayedSearchTitles,
+            PrivateSearchTitles = baseConfig.PrivateSearchTitles,
+            AddonTimeoutSeconds = baseConfig.AddonTimeoutSeconds,
             RemoveUnplayedSearchTitlesDays = baseConfig.RemoveUnplayedSearchTitlesDays,
             DisableSourceCount = baseConfig.DisableSourceCount,
             FFmpegAnalyzeDuration = baseConfig.FFmpegAnalyzeDuration,

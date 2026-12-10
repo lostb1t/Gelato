@@ -17,6 +17,7 @@ public class InsertActionFilter(
     IUserManager userManager,
     ILibraryManager libraryManager,
     PendingSearchTitles pendingTitles,
+    PrivateSearchTitles privateTitles,
     ParentalRatings parental,
     SearchActionFilter search,
     ILogger<InsertActionFilter> log
@@ -62,6 +63,23 @@ public class InsertActionFilter(
         // see: a title opened into the user's own folder that a catalog import took back to a
         // library the user cannot open answered 404. That id goes on below as a search result.
         var viewer = ctx.TryGetUserId(out var viewerId) ? userManager.GetUserById(viewerId) : null;
+
+        // A private title someone else opened (PrivateSearchTitles) reaches this user only
+        // through search, which answers with the item itself once it is in the library: opening
+        // its page or playing it puts it into this user's listings too.
+        if (
+            viewer is not null
+            && PrivateSearchTitles.IsEnabled()
+            && ctx.GetActionName()
+                is "GetItem"
+                    or "GetItemLegacy"
+                    or "GetPlaybackInfo"
+                    or "GetPostedPlaybackInfo"
+            && !ctx.HttpContext.IsItemMenuRead()
+            && ctx.TryGetRouteGuid(out var openedId)
+            && libraryManager.GetItemById(openedId) is { } opened
+        )
+            privateTitles.Share(opened, viewer.Id);
         if (
             ctx.RedirectGuids(searchId =>
                 manager.GetInsertedId(searchId) is { } id
@@ -272,6 +290,13 @@ public class InsertActionFilter(
             // Opened, not played: kept out of the library's listings until someone plays it.
             if (pending && GelatoPlugin.Instance!.Configuration.HideUnplayedSearchTitles)
                 pendingTitles.Add(baseItem);
+
+            // Opened from search: listed for this user only (PrivateSearchTitles).
+            privateTitles.Claim(baseItem, user.Id);
+        }
+        else if (baseItem is not null)
+        {
+            privateTitles.Share(baseItem, user.Id);
         }
 
         return baseItem;
@@ -365,6 +390,7 @@ public class InsertActionFilter(
 
         log.LogInformation("Media already exists; redirecting to canonical id {Id}", existing.Id);
         manager.RememberInsertedId(guid, existing.Id);
+        privateTitles.Share(existing, userId);
         return existing;
     }
 

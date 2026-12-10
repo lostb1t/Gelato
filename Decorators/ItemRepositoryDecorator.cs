@@ -161,11 +161,91 @@ public sealed class GelatoItemRepository(
     }
 
     /// <summary>
+    /// Leaves the titles other users opened from search out of a listing
+    /// (<see cref="PrivateSearchTitles"/>), unless the listing is a search or lists what is inside
+    /// one of them. Internal lookups carry no user and are left alone.
+    /// </summary>
+    private void ExcludePrivate(InternalItemsQuery filter)
+    {
+        var hidden = GetPrivateIdsForRequest();
+        if (hidden.Count > 0)
+            filter.ExcludeItemIds = [.. filter.ExcludeItemIds, .. hidden];
+    }
+
+    /// <summary>
+    /// The private titles (and their seasons and episodes) the user of the current request may not
+    /// see in listings. Empty while the setting is off, for a search, for a request without a
+    /// user, and for a request that lists what is inside one of them.
+    /// </summary>
+    public IReadOnlySet<Guid> GetPrivateIdsForRequest()
+    {
+        if (!PrivateSearchTitles.IsEnabled())
+            return new HashSet<Guid>();
+
+        var userId = _http.ReadRequest(
+            ctx => ctx.IsSearchRequest() ? Guid.Empty
+                : ctx.TryGetUserId(out var id) ? id
+                : Guid.Empty,
+            Guid.Empty
+        );
+        if (userId == Guid.Empty)
+            return new HashSet<Guid>();
+
+        var hidden = GetPrivateFor(userId);
+        if (hidden.Count == 0 || _http.ReadRequest(ctx => IsInsidePending(ctx, hidden), true))
+            return new HashSet<Guid>();
+        return hidden;
+    }
+
+    private sealed record PrivateIds(
+        long Version,
+        Guid[] All,
+        System.Collections.Concurrent.ConcurrentDictionary<Guid, HashSet<Guid>> ByUser
+    );
+
+    private volatile PrivateIds _private;
+
+    // Kept until the next item write, like the pending set.
+    private HashSet<Guid> GetPrivateFor(Guid userId)
+    {
+        var version = writes.Version;
+        var kept = _private;
+        if (kept is null || kept.Version != version)
+        {
+            var titles = lookup.WithTag(PrivateSearchTitles.Tag);
+            kept = new PrivateIds(version, titles, new());
+            if (writes.IsCounting)
+                _private = kept;
+        }
+
+        if (kept.All.Length == 0)
+            return [];
+
+        return kept.ByUser.GetOrAdd(
+            userId,
+            id =>
+            {
+                var own = lookup.WithTag(PrivateSearchTitles.OwnerTag(id));
+                var others = kept.All.Except(own).ToArray();
+                if (others.Length == 0)
+                    return [];
+                return
+                [
+                    .. others,
+                    .. inner.GetItemIdsList(new InternalItemsQuery { AncestorIds = others }),
+                ];
+            }
+        );
+    }
+
+    /// <summary>
     /// Leaves the titles opened from search and never played out of a listing, unless the listing
     /// is a search: a search still finds them.
     /// </summary>
     private void ExcludePending(InternalItemsQuery filter)
     {
+        ExcludePrivate(filter);
+
         if (
             !GelatoPlugin.Instance!.Configuration.HideUnplayedSearchTitles
             || _http.ReadRequest(ctx => ctx.IsSearchRequest(), true)
@@ -425,6 +505,7 @@ public sealed class GelatoItemRepository(
         [
             .. tags.Where(t =>
                 !t.Equals(PendingSearchTitles.Tag, StringComparison.OrdinalIgnoreCase)
+                && !PrivateSearchTitles.IsMark(t)
             ),
         ];
 

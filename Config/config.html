@@ -236,6 +236,13 @@
                 </label>
                 <div class="fieldDescription">A search result you open stays out of the library, the home screen rows, and the counts until someone plays or keeps it (favorite, watchlist, collection, or playlist). Search still finds it. Gelato removes it after 5 days if nobody does.</div>
               </div>
+              <div class="checkboxContainer checkboxContainer-withDescription gelatoNested" id="privateSearchTitlesSetting">
+                <label>
+                  <input is="emby-checkbox" type="checkbox" id="chkPrivateSearchTitles" />
+                  <span>Keep opened search results private to the users who opened them</span>
+                </label>
+                <div class="fieldDescription">A search result you open shows up in the library, the home screen rows, and the counts for you only, also after you played it. Other users still find it by searching, and opening it adds it to their library too. A catalog that imports the title shows it to everyone.</div>
+              </div>
             </div>
 
             <div class="gelatoCard">
@@ -313,6 +320,12 @@
                 <label class="inputLabel inputLabelUnfocused" for="txtStreamTTL">Keep streams for (seconds):</label>
                 <input type="number" id="txtStreamTTL" class="emby-input" />
                 <div class="fieldDescription">How long Gelato keeps a title's streams before it asks the addon again. Default: 3600 (1 hour).</div>
+              </div>
+
+              <div class="inputContainer">
+                <label class="inputLabel inputLabelUnfocused" for="txtAddonTimeoutSeconds">Addon request timeout (seconds):</label>
+                <input type="number" id="txtAddonTimeoutSeconds" class="emby-input" min="5" max="600" />
+                <div class="fieldDescription">How long Gelato waits for the addon to answer a request (streams, meta, catalogs). Raise it for a self-hosted addon that searches slow torrent indexers. 5 to 600. Default: 30.</div>
               </div>
             </div>
 

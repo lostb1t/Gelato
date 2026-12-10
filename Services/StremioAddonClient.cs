@@ -21,7 +21,10 @@ public class StremioAddonClient(string baseUrl, IHttpClientFactory http, ILogger
     /// </summary>
     private const string AioStreamsUserAgent = "AIOStreams/1.0";
 
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+    /// <summary>Read on every request, so a change on the settings page applies at once.</summary>
+    private static TimeSpan Timeout =>
+        GelatoPlugin.Instance?.Configuration.GetAddonTimeout()
+        ?? TimeSpan.FromSeconds(Config.PluginConfiguration.DefaultAddonTimeoutSeconds);
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {

@@ -48,6 +48,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<HiddenListingFilter>();
         services.AddSingleton<PendingTagFilter>();
         services.AddSingleton<PendingSearchTitles>();
+        services.AddSingleton<PrivateSearchTitles>();
         services.AddSingleton<ParentalRatings>();
         services.AddSingleton<MediaSegmentFilter>();
         services.AddSingleton<LibraryStructureFilter>();

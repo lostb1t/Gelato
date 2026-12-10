@@ -23,10 +23,23 @@ public sealed class PendingTagFilter(ILibraryManager libraryManager) : IAsyncAct
             && ctx.ActionArguments.TryGetValue("request", out var body)
             && body is BaseItemDto { Tags: { } tags } request
             && libraryManager.GetItemById(id) is { } item
-            && PendingSearchTitles.IsPending(item)
-            && !tags.Contains(PendingSearchTitles.Tag, StringComparer.OrdinalIgnoreCase)
         )
-            request.Tags = [.. tags, PendingSearchTitles.Tag];
+        {
+            // Gelato's marks, the private title's owners included, are kept as the item has them.
+            string[] marks =
+            [
+                .. (item.Tags ?? []).Where(t =>
+                    PrivateSearchTitles.IsMark(t)
+                    || t.Equals(PendingSearchTitles.Tag, StringComparison.OrdinalIgnoreCase)
+                ),
+            ];
+            if (marks.Length > 0)
+                request.Tags =
+                [
+                    .. tags.Where(t => !marks.Contains(t, StringComparer.OrdinalIgnoreCase)),
+                    .. marks,
+                ];
+        }
 
         return next();
     }
