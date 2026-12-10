@@ -99,6 +99,8 @@ export default function (view) {
   const chkPersonRemoteTitles = page.querySelector('#chkPersonRemoteTitles');
   const chkRecommendedRemoteTitles = page.querySelector('#chkRecommendedRemoteTitles');
   const chkHideUnplayedSearchTitles = page.querySelector('#chkHideUnplayedSearchTitles');
+  const chkPrivateSearchTitles = page.querySelector('#chkPrivateSearchTitles');
+  const txtAddonTimeoutSeconds = page.querySelector('#txtAddonTimeoutSeconds');
   const chkPreProbe = page.querySelector('#chkPreProbe');
   const chkRefreshVersionsAfterProbe = page.querySelector('#chkRefreshVersionsAfterProbe');
   const chkPlaybackFailover = page.querySelector('#chkPlaybackFailover');
@@ -294,6 +296,8 @@ export default function (view) {
     page.querySelector('#recommendedRemoteTitlesSetting').classList.toggle('gelatoNested-off', off);
     chkHideUnplayedSearchTitles.disabled = off;
     page.querySelector('#hideUnplayedSearchTitlesSetting').classList.toggle('gelatoNested-off', off);
+    chkPrivateSearchTitles.disabled = off;
+    page.querySelector('#privateSearchTitlesSetting').classList.toggle('gelatoNested-off', off);
   }
 
   function showUserPersonRemoteTitles() {
@@ -1030,6 +1034,8 @@ export default function (view) {
       if (chkPersonRemoteTitles) chkPersonRemoteTitles.checked = cfg.PersonRemoteTitles ?? true;
       chkRecommendedRemoteTitles.checked = cfg.RecommendedRemoteTitles ?? true;
       chkHideUnplayedSearchTitles.checked = cfg.HideUnplayedSearchTitles ?? false;
+      chkPrivateSearchTitles.checked = cfg.PrivateSearchTitles ?? false;
+      if (txtAddonTimeoutSeconds) txtAddonTimeoutSeconds.value = cfg.AddonTimeoutSeconds || 30;
       showPersonRemoteTitles();
       if (chkPreProbe) chkPreProbe.checked = cfg.PreProbe ?? true;
       chkRefreshVersionsAfterProbe.checked = cfg.RefreshVersionsAfterProbe ?? true;
@@ -1081,6 +1087,11 @@ export default function (view) {
       cfg.PersonRemoteTitles = chkPersonRemoteTitles.checked;
       cfg.RecommendedRemoteTitles = chkRecommendedRemoteTitles.checked;
       cfg.HideUnplayedSearchTitles = chkHideUnplayedSearchTitles.checked;
+      cfg.PrivateSearchTitles = chkPrivateSearchTitles.checked;
+      {
+        const t = parseInt(txtAddonTimeoutSeconds.value, 10);
+        cfg.AddonTimeoutSeconds = Number.isFinite(t) ? Math.min(600, Math.max(5, t)) : 30;
+      }
       cfg.PreProbe = chkPreProbe.checked;
       cfg.RefreshVersionsAfterProbe = chkRefreshVersionsAfterProbe.checked;
       cfg.PlaybackFailover = chkPlaybackFailover.checked;

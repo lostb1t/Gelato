@@ -22,7 +22,8 @@ public class CatalogImportService(
     ICollectionManager collectionManager,
     ILibraryManager libraryManager,
     IFileSystem fileSystem,
-    PendingSearchTitles pendingTitles
+    PendingSearchTitles pendingTitles,
+    PrivateSearchTitles privateTitles
 )
 {
     private static readonly SemaphoreSlim _collectionLock = new(1, 1);
@@ -255,6 +256,7 @@ public class CatalogImportService(
                                     {
                                         importedIds[meta.Id] = item.Id;
                                         pendingTitles.Release(item);
+                                        privateTitles.Release(item);
                                         Interlocked.Increment(
                                             ref isNew ? ref created : ref existing
                                         );
