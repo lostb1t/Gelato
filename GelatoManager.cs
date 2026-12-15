@@ -3286,44 +3286,52 @@ public sealed class GelatoManager(
         const int chunkSize = 400;
         const int maxDegreeOfParallelism = 4;
 
-        var needsEndDate = libraryManager
-            .GetItemList(
-                new InternalItemsQuery
-                {
-                    IncludeItemTypes =
-                    [
-                        BaseItemKind.Movie,
-                        BaseItemKind.Series,
-                        BaseItemKind.Season,
-                        BaseItemKind.Episode,
-                    ],
-                    // Gelato's own items only: a native item has no EndDate, and writing one gives
-                    // a running series an end date and stamps the 9999 sentinel on items whose
-                    // premiere date the library does not know. Jellyfin's refresh only fills an
-                    // empty EndDate, so those values would stay until a full metadata replace.
-                    HasAnyProviderId = new Dictionary<string, string>
-                    {
-                        ["Stremio"] = string.Empty,
-                    },
-                }
-            )
-            // A locked item keeps the dates it has, like everywhere else the plugin writes
-            // metadata (lostb1t/Gelato#73). A null EndDate only means the item is never taken for
-            // unreleased, so leaving it is safe.
-            .Where(m =>
-                !m.IsLocked && (m.EndDate is null || m.EndDate >= sentinel || m.EndDate > now)
-            )
-            .ToList();
+        static InternalItemsQuery ReleaseDateQuery() =>
+            new()
+            {
+                IncludeItemTypes =
+                [
+                    BaseItemKind.Movie,
+                    BaseItemKind.Series,
+                    BaseItemKind.Season,
+                    BaseItemKind.Episode,
+                ],
+                // Gelato's own items only: a native item has no EndDate, and writing one gives
+                // a running series an end date and stamps the 9999 sentinel on items whose
+                // premiere date the library does not know. Jellyfin's refresh only fills an
+                // empty EndDate, so those values would stay until a full metadata replace.
+                HasAnyProviderId = new Dictionary<string, string> { ["Stremio"] = string.Empty },
+            };
 
-        var total = needsEndDate.Count;
+        cancellationToken.ThrowIfCancellationRequested();
+        var itemIds = libraryManager.GetItemIds(ReleaseDateQuery()).ToArray();
+        var total = 0;
         var processed = 0;
         var totalSaved = 0;
 
-        for (var chunkStart = 0; chunkStart < total; chunkStart += chunkSize)
+        foreach (var batchIds in itemIds.Chunk(chunkSize))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            await SyncBatch(batchIds).ConfigureAwait(false);
+            processed += batchIds.Length;
+            progress?.Report(100.0 * processed / itemIds.Length);
+        }
 
-            var chunk = needsEndDate.Skip(chunkStart).Take(chunkSize).ToList();
+        // Keep full items in this call's scope so the next batch cannot retain them.
+        async Task SyncBatch(Guid[] batchIds)
+        {
+            var query = ReleaseDateQuery();
+            query.ItemIds = batchIds;
+            var chunk = libraryManager
+                .GetItemList(query)
+                // A locked item keeps the dates it has, like everywhere else the plugin writes
+                // metadata (lostb1t/Gelato#73). A null EndDate only means the item is never taken for
+                // unreleased, so leaving it is safe.
+                .Where(m =>
+                    !m.IsLocked && (m.EndDate is null || m.EndDate >= sentinel || m.EndDate > now)
+                )
+                .ToArray();
+            total += chunk.Length;
             var chunkResults = new System.Collections.Concurrent.ConcurrentBag<BaseItem>();
 
             await Parallel
@@ -3384,12 +3392,6 @@ public sealed class GelatoManager(
                                 item.Name,
                                 item.Id
                             );
-                        }
-                        finally
-                        {
-                            var current = Interlocked.Increment(ref processed);
-                            if (total > 0)
-                                progress?.Report(100.0 * current / total);
                         }
                     }
                 )
