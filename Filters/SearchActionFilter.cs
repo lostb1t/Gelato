@@ -183,6 +183,14 @@ public class SearchActionFilter(
     }
 
     /// <summary>
+    /// The user a request acts for, null for one without a user: an API key that names none.
+    /// GetUserById throws on the empty guid that leaves behind, which answered every search made
+    /// that way with a 400. Without a user nothing is hidden, as in Jellyfin's own search.
+    /// </summary>
+    private User? FindUser(Guid userId) =>
+        userId == Guid.Empty ? null : userManager.GetUserById(userId);
+
+    /// <summary>
     /// Runs the untouched Jellyfin search for the item types the request asked for and returns its
     /// items, its total and whether the answer was cut at <paramref name="upTo"/>. It answers for
     /// every type, movies and series included: the library's own copy of a title the addon
@@ -273,7 +281,7 @@ public class SearchActionFilter(
         // first page of 10, 44 on the second).
         return libraryManager
             .GetItemsResult(
-                new InternalItemsQuery(userManager.GetUserById(userId))
+                new InternalItemsQuery(FindUser(userId))
                 {
                     ItemIds = hits.Select(h => h.ItemId).ToArray(),
                     ExcludeItemIds = [.. covered],
@@ -318,7 +326,7 @@ public class SearchActionFilter(
         }
 
         if (
-            userManager.GetUserById(userId) is { } user
+            FindUser(userId) is { } user
             && libraryManager.GetItemById(scope) is { } scoped
             && !scoped.IsVisibleStandalone(user)
         )
@@ -533,7 +541,7 @@ public class SearchActionFilter(
 
         // What the user's parental control hides in the library it hides here too: a title above
         // the user's maximum rating was offered, and opening it put it into the library.
-        if (userManager.GetUserById(userId) is { } user && ParentalRatings.Restricts(user))
+        if (FindUser(userId) is { } user && ParentalRatings.Restricts(user))
         {
             var allowed = (
                 await parental
@@ -644,7 +652,7 @@ public class SearchActionFilter(
             EnableImages = true,
             EnableUserData = false,
         };
-        var user = userManager.GetUserById(userId);
+        var user = FindUser(userId);
 
         var results = metas
             .Select(meta => (Meta: meta, Item: manager.IntoBaseItem(meta)))
