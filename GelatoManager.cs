@@ -2612,6 +2612,20 @@ public sealed class GelatoManager(
         || series.GetParents().Any(p => provider.GetRefreshProgress(p.Id) is not null);
 
     /// <summary>
+    /// The episode numbers an episode holds in its season: its own, and for a file of several
+    /// episodes (S01E01-E02) every one up to the last. The end is read from a file name or an NFO:
+    /// one too far off to be true is ignored, or it would take the whole season's slots.
+    /// </summary>
+    private static IEnumerable<int> EpisodeNumbers(Episode episode)
+    {
+        var first = episode.IndexNumber!.Value;
+        var more = (long)(episode.IndexNumberEnd ?? first) - first;
+        return Enumerable.Range(first, more is > 0 and < MaxEpisodesPerFile ? (int)more + 1 : 1);
+    }
+
+    private const int MaxEpisodesPerFile = 100;
+
+    /// <summary>
     /// Takes back the episodes Gelato added to a local series for a slot one of the series' own
     /// episodes holds, so the episode is listed once: as the file.
     /// </summary>
@@ -2636,14 +2650,22 @@ public sealed class GelatoManager(
             )
             .OfType<Episode>()
             .Where(e => !e.IsStremioNonPrimary() && e.IndexNumber.HasValue && e.ParentIndexNumber.HasValue)
-            .GroupBy(e => (e.ParentIndexNumber, e.IndexNumber));
+            .SelectMany(e =>
+                EpisodeNumbers(e).Select(n => (Season: e.ParentIndexNumber, Number: n, Episode: e))
+            )
+            .GroupBy(s => (s.Season, s.Number), s => s.Episode);
 
         foreach (var slot in slots)
         {
             var shadowed = slot.Where(e => e.HasStremioId() && !e.IsFileProtocol).ToList();
+            if (shadowed.Count == 0)
+                continue;
+
+            // The episode's own file before one of several episodes that covers it as well.
+            var files = slot.Where(e => e.IsFileProtocol && !e.HasStremioId()).ToList();
             if (
-                shadowed.Count == 0
-                || slot.FirstOrDefault(e => e.IsFileProtocol && !e.HasStremioId()) is not { } file
+                (files.Find(e => e.IndexNumber == slot.Key.Number) ?? files.FirstOrDefault())
+                is not { } file
             )
                 continue;
 
@@ -2823,11 +2845,14 @@ public sealed class GelatoManager(
             .ToDictionary(
                 g => g.Key,
                 g =>
-                    g.GroupBy(e => e.IndexNumber!.Value)
+                    g.SelectMany(e => EpisodeNumbers(e).Select(n => (Number: n, Episode: e)))
+                        .GroupBy(s => s.Number, s => s.Episode)
                         // A local episode and a Gelato one can share a number; update the Gelato one.
                         .ToDictionary(
                             n => n.Key,
-                            n => n.FirstOrDefault(e => e.HasStremioId()) ?? n.First()
+                            n =>
+                                n.FirstOrDefault(e => e.HasStremioId() && e.IndexNumber == n.Key)
+                                ?? n.First()
                         )
             );
 
@@ -2968,8 +2993,13 @@ public sealed class GelatoManager(
 
                 if (existingEpisodes.TryGetValue(index.Value, out var existingEpisode))
                 {
-                    // Local episodes (no Stremio id) keep the metadata of their own library.
-                    if (existingEpisode.HasStremioId() && ApplyEpisodeMeta(existingEpisode, epMeta))
+                    // Local episodes (no Stremio id) keep the metadata of their own library, and
+                    // a file of several episodes that of its first one.
+                    if (
+                        existingEpisode.HasStremioId()
+                        && existingEpisode.IndexNumber == index
+                        && ApplyEpisodeMeta(existingEpisode, epMeta)
+                    )
                     {
                         _log.LogTrace("Updated episode {EpisodeName}", existingEpisode.Name);
                         updatedEpisodes.Add(existingEpisode);
