@@ -2494,16 +2494,24 @@ public sealed class GelatoManager(
         return Task.CompletedTask;
     }
 
+    private static bool HasMeaningfulWatchState(UserItemData data) =>
+        data.Played || data.PlayCount > 0 || data.PlaybackPositionTicks > 0;
+
     /// <summary>
     /// Playback through a stream row can leave watch state on the row alone, both when
     /// rows become movie versions and when a local episode replaces a virtual one.
     /// Adopt the row's state if the destination has none; otherwise retain the
     /// existing last-played-date ordering, per user.
     /// </summary>
-    private static bool HasMeaningfulWatchState(UserItemData data) =>
-        data.Played || data.PlayCount > 0 || data.PlaybackPositionTicks > 0;
-
-    private void AdoptWatchState(Video primary, IReadOnlyCollection<Video> rows)
+    /// <remarks>
+    /// With <paramref name="playedOnly"/> only a finished watch counts, and the destination keeps
+    /// its resume position: for a row whose position means another point of the destination.
+    /// </remarks>
+    private void AdoptWatchState(
+        Video primary,
+        IReadOnlyCollection<Video> rows,
+        bool playedOnly = false
+    )
     {
         if (rows.Count == 0)
             return;
@@ -2513,7 +2521,9 @@ public sealed class GelatoManager(
             try
             {
                 var best = rows.Select(r => userDataManager.GetUserData(user, r))
-                    .Where(d => d is not null && HasMeaningfulWatchState(d))
+                    .Where(d =>
+                        d is not null && (playedOnly ? d.Played : HasMeaningfulWatchState(d))
+                    )
                     .OrderByDescending(d => d!.LastPlayedDate ?? DateTime.MinValue)
                     .FirstOrDefault();
                 if (
@@ -2527,7 +2537,8 @@ public sealed class GelatoManager(
                     continue;
                 }
 
-                data.PlaybackPositionTicks = best.PlaybackPositionTicks;
+                if (!playedOnly)
+                    data.PlaybackPositionTicks = best.PlaybackPositionTicks;
                 data.Played = best.Played || data.Played;
                 data.PlayCount = Math.Max(data.PlayCount, best.PlayCount);
                 data.LastPlayedDate = best.LastPlayedDate + Services.StreamUserDataSync.CopyOffset;
@@ -2686,7 +2697,8 @@ public sealed class GelatoManager(
     /// the user adds the episode, or the tree was extended while the scan had not numbered the
     /// file yet. Nothing removed Gelato's episode then, and the season listed both from then on.
     /// What was watched on Gelato's episode moves to the file, unless the file's state is newer,
-    /// and so do playlist and collection entries.
+    /// and so do playlist and collection entries. A file of several episodes starts with its first:
+    /// the resume position of a later one would land inside that, so only a finished watch moves.
     /// </remarks>
     public void RemoveShadowedEpisodes(Series series, CancellationToken ct)
     {
@@ -2705,7 +2717,10 @@ public sealed class GelatoManager(
             .SelectMany(e =>
                 EpisodeNumbers(e).Select(n => (Season: e.ParentIndexNumber, Number: n, Episode: e))
             )
-            .GroupBy(s => (s.Season, s.Number), s => s.Episode);
+            .GroupBy(s => (s.Season, s.Number), s => s.Episode)
+            // The first episode of a file before its later ones: its position is not taken any
+            // more once a later one's newer watch is on the file.
+            .OrderBy(g => g.Key);
 
         foreach (var slot in slots)
         {
@@ -2731,7 +2746,11 @@ public sealed class GelatoManager(
                 try
                 {
                     DeleteStreamRows(added, GetStreamRows(added), ct);
-                    AdoptWatchState(local, [added]);
+                    AdoptWatchState(
+                        local,
+                        [added],
+                        playedOnly: added.IndexNumber != local.IndexNumber
+                    );
                     RerouteLinks([added], local.Id);
                     libraryManager.DeleteItem(
                         added,
