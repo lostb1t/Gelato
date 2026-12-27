@@ -4214,6 +4214,9 @@ public sealed class GelatoManager(
         if (!string.IsNullOrWhiteSpace(meta.ImdbId))
             item.SetProviderId(MetadataProvider.Imdb, meta.ImdbId);
 
+        if (meta.KnownTmdbId is not null)
+            item.SetProviderId(MetadataProvider.Tmdb, meta.KnownTmdbId);
+
         // A series' TVDB id sets its presentation key (EnrichMetaAsync).
         if (
             meta.Type is StremioMediaType.Series
