@@ -92,12 +92,18 @@ public class SearchActionFilter(
         IReadOnlyList<BaseItemDto> localItems;
         int localTotal;
         bool cut;
+        IReadOnlyList<BaseItem>? listed = null;
         try
         {
+            if (cfg.SearchLibraryFirst)
+                listed = await ListLibraryMatchesAsync(ctx);
+
+            // With the library first, titles opened from earlier searches go behind the files.
+            // Asked for that many more, a cut answer still holds a full page of files.
             (executed, localItems, localTotal, cut) = await SearchLibraryAsync(
                 ctx,
                 next,
-                start + limit
+                start + limit + (listed?.Count(i => i.IsGelatoPlaybackItem()) ?? 0)
             );
         }
         catch
@@ -131,7 +137,7 @@ public class SearchActionFilter(
             ctx.HttpContext.RequestAborted
         );
         var libraryItems = localItems.Where(i => !covered.Contains(i.Id)).ToArray();
-        var paged = dtos.Concat(libraryItems).Skip(start).Take(limit).ToArray();
+        var ordered = dtos.Concat(libraryItems);
 
         // What the library adds behind the addon's results. An answer that was not cut at the end
         // of the page is all of it. One that was cut is counted through the query the list itself
@@ -141,7 +147,11 @@ public class SearchActionFilter(
         // number, which grows with the page and counts owned titles the library's matches may
         // not hold.
         var library = libraryItems.Length;
-        if (cut)
+        if (listed is not null && localItems.Count > 0)
+        {
+            (ordered, library) = OrderLibraryFirst(localItems, dtos, covered, listed);
+        }
+        else if (cut)
         {
             ctx.TryGetActionArgument("enableTotalRecordCount", out var wantsTotal, true);
             library = Math.Max(
@@ -152,6 +162,7 @@ public class SearchActionFilter(
             );
         }
 
+        var paged = ordered.Skip(start).Take(limit).ToArray();
         var total = dtos.Count + library;
 
         // addon: what the addon's half answers with, after invalid and duplicate results are
@@ -238,12 +249,43 @@ public class SearchActionFilter(
 
     /// <summary>
     /// How many items the library search lists for this request behind the addon's results,
-    /// whatever the page: the providers' hits without a limit, under the user and the scope the
-    /// request has, without the items in <paramref name="covered"/>.
+    /// whatever the page, without the items in <paramref name="covered"/>.
     /// </summary>
     private async Task<int> CountLibraryMatchesAsync(
         ActionExecutingContext ctx,
         IReadOnlyCollection<Guid> covered
+    )
+    {
+        // The count alone, no rows.
+        var query = await LibraryMatchesQueryAsync(ctx, covered, limit: 0);
+        return query is null ? 0 : libraryManager.GetItemsResult(query).TotalRecordCount;
+    }
+
+    /// <summary>Every item the library search lists for this request, whatever the page.</summary>
+    private async Task<IReadOnlyList<BaseItem>?> ListLibraryMatchesAsync(ActionExecutingContext ctx)
+    {
+        try
+        {
+            var query = await LibraryMatchesQueryAsync(ctx, [], limit: null);
+            return query is null ? [] : libraryManager.GetItemsResult(query).Items;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The order is not worth the search: it is answered addon first instead.
+            log.LogWarning(ex, "Listing the library's matches failed");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The query Jellyfin's search lists its hits with: the providers' hits without a page, under
+    /// the user and the scope the request has, without the items in <paramref name="covered"/>.
+    /// Null when nothing matches.
+    /// </summary>
+    private async Task<InternalItemsQuery?> LibraryMatchesQueryAsync(
+        ActionExecutingContext ctx,
+        IReadOnlyCollection<Guid> covered,
+        int? limit
     )
     {
         ctx.TryGetUserId(out var userId);
@@ -253,7 +295,7 @@ public class SearchActionFilter(
         ctx.TryGetActionArgument<MediaType[]>("mediaTypes", out var mediaTypes, []);
         ctx.TryGetActionArgument<Guid?>("parentId", out var parentId);
         if (string.IsNullOrWhiteSpace(searchTerm))
-            return 0;
+            return null;
 
         var hits = await searchManager
             .GetSearchResultsAsync(
@@ -273,28 +315,63 @@ public class SearchActionFilter(
             )
             .ConfigureAwait(false);
         if (hits.Count == 0)
-            return 0;
+            return null;
 
         // Counted by the query Jellyfin's search lists with. GetCount is another one: it goes
         // past the listing filters, so it counted the unreleased titles a list never shows, and a
         // cut page reported more than the page that held the end of the list ("day": 46 on the
         // first page of 10, 44 on the second).
-        return libraryManager
-            .GetItemsResult(
-                new InternalItemsQuery(FindUser(userId))
-                {
-                    ItemIds = hits.Select(h => h.ItemId).ToArray(),
-                    ExcludeItemIds = [.. covered],
-                    IncludeItemTypes = include,
-                    ExcludeItemTypes = exclude,
-                    MediaTypes = mediaTypes,
-                    ParentId = parentId ?? Guid.Empty,
-                    Recursive = true,
-                    // The count alone, no rows.
-                    Limit = 0,
-                }
-            )
-            .TotalRecordCount;
+        return new InternalItemsQuery(FindUser(userId))
+        {
+            ItemIds = hits.Select(h => h.ItemId).ToArray(),
+            ExcludeItemIds = [.. covered],
+            IncludeItemTypes = include,
+            ExcludeItemTypes = exclude,
+            MediaTypes = mediaTypes,
+            ParentId = parentId ?? Guid.Empty,
+            Recursive = true,
+            Limit = limit,
+        };
+    }
+
+    /// <summary>
+    /// The order with <see cref="PluginConfiguration.SearchLibraryFirst"/>: what the library
+    /// holds as files, in Jellyfin's order; titles the library holds that only the addon
+    /// matched; the addon's other results; and titles opened from an earlier search that the
+    /// addon did not answer with this time. <c>Library</c> is how many items the library adds to
+    /// the addon's results, over all pages.
+    /// </summary>
+    private (IEnumerable<BaseItemDto> Items, int Library) OrderLibraryFirst(
+        IReadOnlyList<BaseItemDto> localItems,
+        List<BaseItemDto> dtos,
+        HashSet<Guid> covered,
+        IReadOnlyList<BaseItem> listed
+    )
+    {
+        var listedIds = listed.Select(i => i.Id).ToHashSet();
+        var localIds = localItems.Select(i => i.Id).ToHashSet();
+        // Served by Gelato. Not told by the Stremio id: a matched local file carries one too.
+        bool IsStreamTitle(Guid id) =>
+            libraryManager.GetItemById(id)?.IsGelatoPlaybackItem() == true;
+
+        var ownedByAddon = dtos.Where(d => covered.Contains(d.Id) && !IsStreamTitle(d.Id))
+            .ToList();
+        var files = localItems.Where(i => !IsStreamTitle(i.Id));
+        var onlyAddonMatched = ownedByAddon.Where(d =>
+            !listedIds.Contains(d.Id) && !localIds.Contains(d.Id)
+        );
+        var streams = dtos.Except(ownedByAddon);
+        var opened = localItems.Where(i => IsStreamTitle(i.Id) && !covered.Contains(i.Id));
+
+        // Listed items the addon also answered with are in its count already, but for the files,
+        // which are counted here.
+        var streamsCovered = covered.Count(id => listedIds.Contains(id) && IsStreamTitle(id));
+        var filesCovered = ownedByAddon.Count(d => listedIds.Contains(d.Id));
+
+        return (
+            files.Concat(onlyAddonMatched).Concat(streams).Concat(opened),
+            listed.Count - streamsCovered - filesCovered
+        );
     }
 
     /// <summary>
