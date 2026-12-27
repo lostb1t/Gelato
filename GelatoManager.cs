@@ -1735,6 +1735,7 @@ public sealed class GelatoManager(
         // a few.
         var remuxDbLookup = remuxDb.LookupAsync(uri.ExternalId, ct);
         var streams = await stremio.GetStreamsAsync(uri).ConfigureAwait(false);
+        var addonDone = stopwatch.Elapsed;
 
         // Filter valid streams
         var acceptable = streams
@@ -1789,16 +1790,21 @@ public sealed class GelatoManager(
             return true;
         });
 
+        var hostsDone = stopwatch.Elapsed;
+
         // Get existing streams. A movie's rows only by Stremio id: movies of a collection share
         // the TmdbCollection id, and the other movies' rows would be treated as stale below.
         // Episodes keep matching on all ids, which also finds rows synced under an older
         // Stremio id.
+        // The ids first: Jellyfin's own provider id filter reads every episode of the library, which
+        // took 0.6 s on one with 100,000 of them, on each sync.
+        var existingIds = isEpisode
+            ? idLookup.WithAnyProviderId(streamProviderIds)
+            : idLookup.WithProviderId("Stremio", uri.ExternalId);
         var query = new InternalItemsQuery
         {
+            ItemIds = existingIds,
             IncludeItemTypes = [isEpisode ? BaseItemKind.Episode : BaseItemKind.Movie],
-            HasAnyProviderId = isEpisode
-                ? streamProviderIds
-                : new Dictionary<string, string> { { "Stremio", uri.ExternalId } },
             Recursive = true,
             IsDeadPerson = true,
             // Rows are alternate versions, which Jellyfin leaves out of queries by default.
@@ -1809,7 +1815,8 @@ public sealed class GelatoManager(
         // A row is a version of one movie/episode. The same title can exist more than once, e.g. a
         // local movie next to Gelato's, or per-user folders: each keeps rows of its own. Rows synced
         // before they were linked, or whose movie is gone, are taken over.
-        var existingStreamItems = repo.GetItemList(query)
+        // No ids is no filter to Jellyfin, which would answer with the whole library.
+        var existingStreamItems = (existingIds.Length == 0 ? [] : repo.GetItemList(query))
             .OfType<Video>()
             .Where(v =>
                 v.IsStremioNonPrimary()
@@ -1853,6 +1860,7 @@ public sealed class GelatoManager(
             }
         }
 
+        var rowsDone = stopwatch.Elapsed;
         var upsertedStreams = new List<Video>();
         var now = DateTime.UtcNow;
         IReadOnlyList<RemuxDbVersion> remuxDbVersions;
@@ -1865,6 +1873,7 @@ public sealed class GelatoManager(
             _log.LogWarning(ex, "RemuxDB lookup failed for {Id}", uri.ExternalId);
             remuxDbVersions = [];
         }
+        var remuxDbDone = stopwatch.Elapsed;
         var libraryOptions = libraryManager.GetLibraryOptions(video);
         var mediaInfo = new List<PendingMediaInfo>();
 
@@ -2068,13 +2077,23 @@ public sealed class GelatoManager(
 
         stopwatch.Stop();
 
+        static string Seconds(TimeSpan time) =>
+            Math.Round(time.TotalSeconds, 1).ToString(CultureInfo.InvariantCulture);
+
+        // Where the time went, for a report of slow syncs: the addon's answer, resolving the
+        // streams' hosts, finding the rows there are, waiting for RemuxDB, writing the rows.
         _log.LogInformation(
-            "SyncStreams finished GelatoId={GelatoId} userId={UserId} duration={Duration}s streams={Count} remuxdb={RemuxDb}",
+            "SyncStreams finished GelatoId={GelatoId} userId={UserId} duration={Duration}s streams={Count} remuxdb={RemuxDb} (addon {Addon}s, hosts {Hosts}s, rows {Rows}s, remuxdb {RemuxDbWait}s, save {Save}s)",
             uri.ExternalId,
             userId,
-            Math.Round(stopwatch.Elapsed.TotalSeconds, 1).ToString(CultureInfo.InvariantCulture),
+            Seconds(stopwatch.Elapsed),
             acceptable.Count,
-            mediaInfo.Count
+            mediaInfo.Count,
+            Seconds(addonDone),
+            Seconds(hostsDone - addonDone),
+            Seconds(rowsDone - hostsDone),
+            Seconds(remuxDbDone - rowsDone),
+            Seconds(stopwatch.Elapsed - remuxDbDone)
         );
 
         return acceptable.Count;

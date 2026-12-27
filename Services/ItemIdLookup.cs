@@ -103,6 +103,14 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
             .ToArray();
     }
 
+    /// <summary>The ids of the items that carry any of <paramref name="providerIds"/>.</summary>
+    public Guid[] WithAnyProviderId(IReadOnlyDictionary<string, string> providerIds) =>
+        providerIds
+            .Where(p => !string.IsNullOrEmpty(p.Value))
+            .SelectMany(p => WithProviderId(p.Key, p.Value))
+            .Distinct()
+            .ToArray();
+
     /// <summary>
     /// Which of <paramref name="itemIds"/> have alternate versions: their stream rows, and whether
     /// any version is something else (one merged in by hand, a second file).

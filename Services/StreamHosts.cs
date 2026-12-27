@@ -55,13 +55,25 @@ public static class StreamHosts
         if (cfg.AllowLocalNetworkStreams && IsAddonHost(cfg, host))
             return null;
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(ResolveTimeout);
+        // Waited for from outside: on Linux a lookup under way does not look at its token, and one
+        // whose DNS server did not answer held the stream sync for 10 s.
+        var lookup = Dns.GetHostAddressesAsync(host, ct);
         try
         {
-            return Blocked(host, await Dns.GetHostAddressesAsync(host, cts.Token).ConfigureAwait(false));
+            return Blocked(host, await lookup.WaitAsync(ResolveTimeout, ct).ConfigureAwait(false));
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested && ex is SocketException or OperationCanceledException)
+        catch (TimeoutException)
+        {
+            // It may still fail with nobody waiting: looked at, so that it is not an unobserved exception.
+            _ = lookup.ContinueWith(
+                t => _ = t.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+            return null;
+        }
+        catch (SocketException)
         {
             return null;
         }
