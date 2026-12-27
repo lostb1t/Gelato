@@ -3154,8 +3154,7 @@ public sealed class GelatoManager(
     /// ahead of its release kept the addon's placeholder for good: "Episode 1", no overview, no
     /// runtime, the series backdrop as thumbnail. Only values the meta has are taken, and fields
     /// someone locked are left alone. The runtime is only filled in, since a probe may have
-    /// measured a better one, and dates are compared by day, so a meta that carries a time of
-    /// day does not rewrite every episode on every run.
+    /// measured a better one, and dates are compared by <see cref="IsNewReleaseTime"/>.
     /// </remarks>
     /// <returns>Whether anything changed, i.e. whether the episode needs to be saved.</returns>
     private bool ApplyEpisodeMeta(Episode episode, StremioMeta meta)
@@ -3215,7 +3214,10 @@ public sealed class GelatoManager(
             changed = true;
         }
 
-        if (meta.GetPremiereDate() is { } premiere && premiere.Date != episode.PremiereDate?.Date)
+        if (
+            meta.GetPremiereDate() is { } premiere
+            && IsNewReleaseTime(episode.PremiereDate?.ToUniversalTime(), premiere.ToUniversalTime())
+        )
         {
             episode.PremiereDate = premiere;
             episode.EndDate = premiere;
@@ -3264,6 +3266,21 @@ public sealed class GelatoManager(
         }
 
         return changed;
+    }
+
+    /// <summary>
+    /// Whether the addon's release time replaces the one an episode has: on another day always,
+    /// within the same day only while one of the two is still ahead. The unreleased filter goes by
+    /// the time, so a corrected one has to arrive; once both have passed it changes nothing, and
+    /// a time of day alone does not rewrite every episode on every run.
+    /// </summary>
+    private static bool IsNewReleaseTime(DateTime? current, DateTime released)
+    {
+        if (current?.Date != released.Date)
+            return true;
+
+        var now = DateTime.UtcNow;
+        return current != released && (current > now || released > now);
     }
 
     /// <summary>
