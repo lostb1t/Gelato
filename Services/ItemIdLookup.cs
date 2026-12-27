@@ -3,6 +3,8 @@ using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Extensions;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Playlists;
 using Microsoft.EntityFrameworkCore;
 
 namespace Gelato.Services;
@@ -21,6 +23,26 @@ namespace Gelato.Services;
 public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
 {
     private static readonly string StreamTagCleanValue = GelatoManager.StreamTag.GetCleanValue();
+
+    private const int ManyLinks = 25;
+
+    private static readonly string SeriesType = typeof(Series).FullName!;
+
+    private static readonly string[] MediaTypes =
+    [
+        typeof(Movie).FullName!,
+        SeriesType,
+        typeof(Season).FullName!,
+        typeof(Episode).FullName!,
+    ];
+
+    private static readonly string[] VideoTypes =
+    [
+        typeof(Movie).FullName!,
+        typeof(Episode).FullName!,
+    ];
+
+    private static readonly string[] StremioProviders = ["Stremio", "stremio"];
 
     /// <summary>The ids of the stream rows below any of <paramref name="ancestorIds"/>.</summary>
     public Guid[] StreamRowsUnder(IReadOnlyList<Guid> ancestorIds)
@@ -64,6 +86,107 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
             .Select(m => m.ItemId)
             .Distinct()
             .ToArray();
+    }
+
+    /// <summary>
+    /// The ids of the movies, series, seasons and episodes with a Stremio id that are not released
+    /// at <paramref name="now"/> or have no release date, without the locked ones.
+    /// </summary>
+    public Guid[] Unreleased(DateTime now)
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db
+            .BaseItems.AsNoTracking()
+            .Where(i =>
+                MediaTypes.Contains(i.Type)
+                && !i.IsLocked
+                && (i.EndDate == null || i.EndDate > now)
+                && i.Provider!.Any(p =>
+                    StremioProviders.Contains(p.ProviderId) && p.ProviderValue != ""
+                )
+            )
+            .Select(i => i.Id)
+            .ToArray();
+    }
+
+    /// <summary>
+    /// The movies and episodes <see cref="ItemClassifiers.IsStremioNonPrimary"/> holds for: stream
+    /// rows, other versions and virtual items with a Stremio id, each with the movie/episode it is
+    /// a version of.
+    /// </summary>
+    public IReadOnlyList<(Guid Id, Guid? PrimaryId)> StremioNonPrimaries()
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db
+            .BaseItems.AsNoTracking()
+            .Where(i =>
+                VideoTypes.Contains(i.Type)
+                && i.Provider!.Any(p =>
+                    StremioProviders.Contains(p.ProviderId) && p.ProviderValue != ""
+                )
+                && (
+                    i.PrimaryVersionId != null
+                    || i.IsVirtualItem
+                    || db.ItemValuesMap.Any(m =>
+                        m.ItemId == i.Id
+                        && m.ItemValue.Type == ItemValueType.Tags
+                        && m.ItemValue.CleanValue == StreamTagCleanValue
+                    )
+                )
+            )
+            .Select(i => new { i.Id, i.PrimaryVersionId })
+            .AsEnumerable()
+            .Select(i => (i.Id, i.PrimaryVersionId))
+            .ToList();
+    }
+
+    /// <summary>The ids of the items any collection or playlist names.</summary>
+    public HashSet<Guid> InCollectionsAndPlaylists()
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db
+            .LinkedChildren.AsNoTracking()
+            .Where(l => l.Parent!.Type == BoxSetType || l.Parent!.Type == PlaylistType)
+            .Select(l => l.ChildId)
+            .Distinct()
+            .ToHashSet();
+    }
+
+    /// <summary>
+    /// The ids of the series without a Stremio id that have something with one below them: local
+    /// series Gelato extended.
+    /// </summary>
+    public Guid[] LocalSeriesWithStremioItems()
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db
+            .BaseItems.AsNoTracking()
+            .Where(s =>
+                s.Type == SeriesType
+                && !s.Provider!.Any(p =>
+                    StremioProviders.Contains(p.ProviderId) && p.ProviderValue != ""
+                )
+                && db.AncestorIds.Any(a =>
+                    a.ParentItemId == s.Id
+                    && db.BaseItemProviders.Any(p =>
+                        p.ItemId == a.ItemId
+                        && StremioProviders.Contains(p.ProviderId)
+                        && p.ProviderValue != ""
+                    )
+                )
+            )
+            .Select(s => s.Id)
+            .ToArray();
+    }
+
+    /// <summary>
+    /// Whether the item has so many versions or members that loading it with one joined query is
+    /// expensive (<see cref="LibraryLoads"/>).
+    /// </summary>
+    public bool HasManyLinks(Guid itemId)
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db.LinkedChildren.AsNoTracking().Count(l => l.ParentId == itemId) > ManyLinks;
     }
 
     /// <summary>Whether anything below <paramref name="ancestorId"/> carries a Stremio id.</summary>
@@ -225,6 +348,8 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
     }
 
     private static readonly string BoxSetType = typeof(BoxSet).FullName!;
+
+    private static readonly string PlaylistType = typeof(Playlist).FullName!;
 
     private static string? TmdbCollectionName(string? data)
     {

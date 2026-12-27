@@ -181,8 +181,9 @@ public sealed class PreProbeNextEpisodeService(
         if (episode.SeriesId == Guid.Empty)
             return null;
 
-        return libraryManager
-            .GetItemList(
+        // Ids first: a series with many versions per episode takes gigabytes to load whole.
+        var next = libraryManager
+            .GetItemIds(
                 new InternalItemsQuery
                 {
                     AncestorIds = [episode.SeriesId],
@@ -195,9 +196,10 @@ public sealed class PreProbeNextEpisodeService(
                     ],
                 }
             )
-            .OfType<Episode>()
-            .SkipWhile(e => e.Id != episode.Id)
+            .SkipWhile(id => id != episode.Id)
             .Skip(1)
-            .FirstOrDefault();
+            .Take(1)
+            .ToList();
+        return libraryManager.LoadByIds(next).OfType<Episode>().FirstOrDefault();
     }
 }
