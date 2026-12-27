@@ -3,6 +3,7 @@ using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Extensions;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
 using Microsoft.EntityFrameworkCore;
 
 namespace Gelato.Services;
@@ -21,6 +22,18 @@ namespace Gelato.Services;
 public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
 {
     private static readonly string StreamTagCleanValue = GelatoManager.StreamTag.GetCleanValue();
+
+    private static readonly string SeriesType = typeof(Series).FullName!;
+
+    private static readonly string[] MediaTypes =
+    [
+        typeof(Movie).FullName!,
+        SeriesType,
+        typeof(Season).FullName!,
+        typeof(Episode).FullName!,
+    ];
+
+    private static readonly string[] StremioProviders = ["Stremio", "stremio"];
 
     /// <summary>The ids of the stream rows below any of <paramref name="ancestorIds"/>.</summary>
     public Guid[] StreamRowsUnder(IReadOnlyList<Guid> ancestorIds)
@@ -63,6 +76,27 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
             )
             .Select(m => m.ItemId)
             .Distinct()
+            .ToArray();
+    }
+
+    /// <summary>
+    /// The ids of the movies, series, seasons and episodes with a Stremio id that are not released
+    /// at <paramref name="now"/> or have no release date, without the locked ones.
+    /// </summary>
+    public Guid[] Unreleased(DateTime now)
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db
+            .BaseItems.AsNoTracking()
+            .Where(i =>
+                MediaTypes.Contains(i.Type)
+                && !i.IsLocked
+                && (i.EndDate == null || i.EndDate > now)
+                && i.Provider!.Any(p =>
+                    StremioProviders.Contains(p.ProviderId) && p.ProviderValue != ""
+                )
+            )
+            .Select(i => i.Id)
             .ToArray();
     }
 
