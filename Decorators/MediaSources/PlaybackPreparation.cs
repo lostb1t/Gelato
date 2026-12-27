@@ -4,6 +4,7 @@ using Gelato.Services;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Extensions;
+using MediaBrowser.Common.Extensions;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dto;
@@ -331,7 +332,7 @@ internal sealed class PlaybackPreparation(
 
         // RemuxDB's media info plays as it is and is probed afterwards, unless it lacks what the
         // playback decides on.
-        // A title without streams plays its placeholder, whose gelato:// path Jellyfin's probe
+        // A title without streams has only its placeholder, whose gelato:// path Jellyfin's probe
         // refuses: probing it only cost the click, twice.
         var fromRemuxDb = owner.GelatoData<string>("mediaInfo") == RemuxDbService.SourceRemuxDb;
         // A stream not cached on its debrid service is probed at each playback's PlaybackInfo,
@@ -472,6 +473,22 @@ internal sealed class PlaybackPreparation(
                 decorator.Probe.ProbeLater(owner.Id);
         }
 
+        // No stream: the addon has none for the title, failed, or was never asked. Jellyfin answers
+        // an empty PlaybackInfo with NoCompatibleStream, which clients show; the placeholder sent
+        // them to a transcode, and ffmpeg cannot open its gelato:// path. The stream routes, the
+        // ones that ask without allowing a probe, get there without a PlaybackInfo too: a 404, as
+        // they take the first source of the list unseen. Thrown, it is not kept in _prepared
+        // either, so a stream found right after plays.
+        var playbackInfo =
+            !preProbe && _http.ReadRequest(ctx => ctx.IsPlaybackInfoAction(), false);
+        if (!preProbe && PreProbes.IsPlaceholder(selected))
+        {
+            if (playbackInfo)
+                return [];
+            if (!allowMediaProbe)
+                throw new ResourceNotFoundException($"No stream for {item.Name}");
+        }
+
         if (!uncached && item.RunTimeTicks is null && selected.RunTimeTicks is not null)
         {
             item.RunTimeTicks = selected.RunTimeTicks;
@@ -484,8 +501,6 @@ internal sealed class PlaybackPreparation(
         // Stub path after probing is done so the real URL is never sent to clients.
         // Force File protocol so clients proxy through Jellyfin instead of direct-playing.
         // Both playback info actions, not the POST alone: native clients use the GET.
-        var playbackInfo =
-            !preProbe && _http.ReadRequest(ctx => ctx.IsPlaybackInfoAction(), false);
         if (playbackInfo)
         {
             selected.Stub();
@@ -499,7 +514,6 @@ internal sealed class PlaybackPreparation(
         if (
             playbackInfo
             && !named
-            && !PreProbes.IsPlaceholder(selected)
             && Guid.TryParse(selected.Id, out var defaultId)
             && defaultId == item.Id
         )
