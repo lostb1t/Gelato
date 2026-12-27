@@ -189,6 +189,22 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
         return db.LinkedChildren.AsNoTracking().Count(l => l.ParentId == itemId) > ManyLinks;
     }
 
+    /// <summary>The titles with so many versions that a joined query for them is expensive.</summary>
+    public IReadOnlySet<Guid> WithManyVersions()
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db
+            .LinkedChildren.AsNoTracking()
+            .Where(l =>
+                l.ChildType == LinkedChildType.LinkedAlternateVersion
+                || l.ChildType == LinkedChildType.LocalAlternateVersion
+            )
+            .GroupBy(l => l.ParentId)
+            .Where(g => g.Count() > ManyLinks)
+            .Select(g => g.Key)
+            .ToHashSet();
+    }
+
     /// <summary>Whether anything below <paramref name="ancestorId"/> carries a Stremio id.</summary>
     public bool AnyStremioItemUnder(Guid ancestorId)
     {
