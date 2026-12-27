@@ -390,6 +390,8 @@ internal sealed class PlaybackPreparation(
                             // A dead link: keep RemuxDB's, and try again on the next playback.
                             remuxDb.RestoreStreams(owner.Id, remuxDbStreams);
                         }
+
+                        return true;
                     },
                     ct
                 )
