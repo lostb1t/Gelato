@@ -38,7 +38,15 @@ public sealed class GelatoItemRepository(
     private readonly IHttpContextAccessor _http =
         http ?? throw new ArgumentNullException(nameof(http));
 
-    public BaseItem RetrieveItem(Guid id) => inner.RetrieveItem(id);
+    /// <remarks>
+    /// Every item Jellyfin has not cached comes through here. One with many versions is loaded
+    /// with a query per joined table: opening a movie with 800 versions took a gigabyte.
+    /// </remarks>
+    public BaseItem RetrieveItem(Guid id) =>
+        lookup.HasManyLinks(id)
+        && inner.GetItemList(LibraryLoads.ByIds([id])).FirstOrDefault() is { } item
+            ? item
+            : inner.RetrieveItem(id);
 
     public QueryResult<BaseItem> GetItems(InternalItemsQuery filter)
     {

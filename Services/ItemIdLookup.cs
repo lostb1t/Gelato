@@ -24,6 +24,8 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
 {
     private static readonly string StreamTagCleanValue = GelatoManager.StreamTag.GetCleanValue();
 
+    private const int ManyLinks = 25;
+
     private static readonly string SeriesType = typeof(Series).FullName!;
 
     private static readonly string[] MediaTypes =
@@ -175,6 +177,16 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
             )
             .Select(s => s.Id)
             .ToArray();
+    }
+
+    /// <summary>
+    /// Whether the item has so many versions or members that loading it with one joined query is
+    /// expensive (<see cref="LibraryLoads"/>).
+    /// </summary>
+    public bool HasManyLinks(Guid itemId)
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db.LinkedChildren.AsNoTracking().Count(l => l.ParentId == itemId) > ManyLinks;
     }
 
     /// <summary>Whether anything below <paramref name="ancestorId"/> carries a Stremio id.</summary>

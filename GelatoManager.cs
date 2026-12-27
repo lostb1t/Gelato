@@ -1217,8 +1217,10 @@ public sealed class GelatoManager(
             IsDeadPerson = true, // skip filter marker
         };
 
+        // Ids first, which keeps the order: an import looks up several titles at a time, and one
+        // with hundreds of versions takes a gigabyte in Jellyfin's joined query.
         return libraryManager
-            .GetItemList(query)
+            .LoadByIds(libraryManager.GetItemIds(query))
             .FirstOrDefault(x =>
             {
                 return x switch
