@@ -506,6 +506,7 @@ public class CatalogImportService(
                     new InternalItemsQuery
                     {
                         IncludeItemTypes = [BaseItemKind.BoxSet],
+                        OrderBy = LibraryLoads.SeparateQueries,
                         CollapseBoxSetItems = false,
                         Recursive = true,
                     }

@@ -591,23 +591,27 @@ public sealed class GelatoManager(
     }
 
     /// <summary>The movies and series that are a catalog's own, in whatever folder they are.</summary>
-    public IReadOnlyList<BaseItem> GetCatalogItems(string catalog) =>
-        libraryManager.GetItemList(
-            new InternalItemsQuery
-            {
-                IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series],
-                HasAnyProviderId = new Dictionary<string, string>
-                {
-                    { CatalogProviderId, catalog },
-                },
-                Recursive = true,
-                ExcludeTags = [StreamTag],
-                GroupByPresentationUniqueKey = false,
-                CollapseBoxSetItems = false,
-                // skip filter marker
-                IsDeadPerson = true,
-            }
-        );
+    public IEnumerable<BaseItem> GetCatalogItems(string catalog) =>
+        libraryManager
+            .LoadInBatches(
+                libraryManager.GetItemIds(
+                    new InternalItemsQuery
+                    {
+                        IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series],
+                        HasAnyProviderId = new Dictionary<string, string>
+                        {
+                            { CatalogProviderId, catalog },
+                        },
+                        Recursive = true,
+                        ExcludeTags = [StreamTag],
+                        GroupByPresentationUniqueKey = false,
+                        CollapseBoxSetItems = false,
+                        // skip filter marker
+                        IsDeadPerson = true,
+                    }
+                )
+            )
+            .SelectMany(batch => batch);
 
     /// <summary>
     /// Moves a Gelato movie or series into <paramref name="target"/>, with what has to stay in the
@@ -794,6 +798,7 @@ public sealed class GelatoManager(
                 new InternalItemsQuery
                 {
                     AncestorIds = folderIds,
+                    OrderBy = LibraryLoads.SeparateQueries,
                     IncludeItemTypes =
                     [
                         BaseItemKind.Movie,
@@ -861,6 +866,7 @@ public sealed class GelatoManager(
                             new InternalItemsQuery
                             {
                                 AncestorIds = seriesIds,
+                                OrderBy = LibraryLoads.SeparateQueries,
                                 Recursive = true,
                                 IsDeadPerson = true,
                                 IncludeOwnedItems = true,
@@ -939,6 +945,7 @@ public sealed class GelatoManager(
                     new InternalItemsQuery
                     {
                         AncestorIds = seriesIds,
+                        OrderBy = LibraryLoads.SeparateQueries,
                         Recursive = true,
                         IsDeadPerson = true,
                         IncludeOwnedItems = true,
@@ -1083,6 +1090,7 @@ public sealed class GelatoManager(
                 {
                     IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Series],
                     HasAnyProviderId = new Dictionary<string, string> { { ParkedProviderId, "1" } },
+                    OrderBy = LibraryLoads.SeparateQueries,
                     Recursive = true,
                     GroupByPresentationUniqueKey = false,
                     CollapseBoxSetItems = false,
@@ -3619,16 +3627,31 @@ public sealed class GelatoManager(
         CancellationToken ct
     )
     {
-        var allSeries = libraryManager
-            .GetItemList(new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.Series] })
+        // Most libraries have no extended local series, and then nothing is loaded.
+        var localSeries = libraryManager
+            .LoadByIds(idLookup.LocalSeriesWithStremioItems())
             .OfType<Series>()
+            .Where(s => !s.HasStremioId() && IsLocalSeries(s))
             .ToList();
-        var gelatoSeries = allSeries.Where(s => s.HasStremioId() && !IsLocalSeries(s)).ToList();
+        if (localSeries.Count == 0)
+            return;
+
+        var gelatoSeries = libraryManager
+            .GetItemList(
+                new InternalItemsQuery
+                {
+                    IncludeItemTypes = [BaseItemKind.Series],
+                    HasAnyProviderId = gelatoProviders,
+                }
+            )
+            .OfType<Series>()
+            .Where(s => s.HasStremioId() && !IsLocalSeries(s))
+            .ToList();
         if (gelatoSeries.Count == 0)
             return;
 
         string[] showIds = ["Imdb", "Tmdb", "Tvdb"];
-        foreach (var local in allSeries.Where(s => !s.HasStremioId() && IsLocalSeries(s)))
+        foreach (var local in localSeries)
         {
             ct.ThrowIfCancellationRequested();
 
@@ -3807,6 +3830,7 @@ public sealed class GelatoManager(
                 {
                     IncludeItemTypes = [BaseItemKind.Episode],
                     AncestorIds = [series.Id],
+                    OrderBy = LibraryLoads.SeparateQueries,
                 }
             )
             .OfType<Episode>()
@@ -3934,8 +3958,15 @@ public sealed class GelatoManager(
 
     private void CleanVirtualTreeItems(CancellationToken ct)
     {
+        // CleanVirtualTreeItem has nothing to do for any other series.
         var localSeries = libraryManager
-            .GetItemList(new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.Series] })
+            .LoadByIds(
+                [
+                    .. idLookup
+                        .LocalSeriesWithStremioItems()
+                        .Union(idLookup.WithTag(TreeSyncedTag)),
+                ]
+            )
             .OfType<Series>()
             .Where(s => string.IsNullOrEmpty(s.GetProviderId("Stremio")))
             .ToList();

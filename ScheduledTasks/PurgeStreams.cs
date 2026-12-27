@@ -1,4 +1,4 @@
-using Jellyfin.Data.Enums;
+using Gelato.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Persistence;
@@ -11,7 +11,8 @@ public sealed class PurgeGelatoStreamsTask(
     ILibraryManager libraryManager,
     IItemPersistenceService persistence,
     ILogger<PurgeGelatoStreamsTask> log,
-    GelatoManager manager
+    GelatoManager manager,
+    ItemIdLookup lookup
 ) : IScheduledTask
 {
     public string Name => "Purge streams";
@@ -33,43 +34,33 @@ public sealed class PurgeGelatoStreamsTask(
 
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        var query = new InternalItemsQuery
-        {
-            IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode],
-            Recursive = true,
-            HasAnyProviderId = new Dictionary<string, string>
-            {
-                { "Stremio", string.Empty },
-                { "stremio", string.Empty },
-            },
-            IsDeadPerson = true,
-            // Stream rows are alternate versions, which Jellyfin leaves out of queries by default.
-            IncludeOwnedItems = true,
-        };
-
-        var streams = libraryManager
-            .GetItemList(query)
-            .OfType<Video>()
-            .Where(v => v.IsStremioNonPrimary())
-            .ToArray();
-
-        var total = streams.Length;
+        // Ids only: the rows of one movie/episode are loaded when it is its turn.
+        var streams = lookup.StremioNonPrimaries();
+        var total = streams.Count;
         var done = 0;
         var failed = 0;
         log.LogInformation("purging {Count} stream(s)", total);
 
         // Per movie/episode, as its only writer: a sync of the same item running at the same time
         // would save the rows back. Rows never linked to an item go by themselves.
-        foreach (var group in streams.GroupBy(v => v.PrimaryVersionId ?? v.Id))
+        foreach (var group in streams.GroupBy(v => v.PrimaryId ?? v.Id, v => v.Id))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var rows = group.ToArray();
-
             await manager
                 .RunExclusiveAsync(
                     group.Key,
                     ct =>
                     {
+                        // Loaded here: a sync that ran before this may have replaced them.
+                        var rows = libraryManager
+                            .LoadByIds([.. group])
+                            .OfType<Video>()
+                            .Where(v => (v.PrimaryVersionId ?? v.Id) == group.Key)
+                            .ToArray();
+                        done += group.Count() - rows.Length;
+                        if (rows.Length == 0)
+                            return Task.CompletedTask;
+
                         // Unlink them first: deleting a linked version makes Jellyfin save its
                         // movie once per row.
                         if (

@@ -25,6 +25,7 @@ public sealed class RemoveUnplayedSearchTitlesTask(
     PendingSearchTitles pending,
     GelatoManager manager,
     DeleteResourceFilter deleter,
+    ItemIdLookup lookup,
     ILogger<RemoveUnplayedSearchTitlesTask> log
 ) : IScheduledTask, IConfigurableScheduledTask
 {
@@ -60,7 +61,7 @@ public sealed class RemoveUnplayedSearchTitlesTask(
                 ? cfg.RemoveUnplayedSearchTitlesDays
                 : Config.PluginConfiguration.DefaultRemoveUnplayedSearchTitlesDays;
         var cutoff = DateTime.UtcNow.AddDays(-days);
-        var listed = ListedIds();
+        var listed = lookup.InCollectionsAndPlaylists();
         var users = userManager.GetUsers().ToList();
         var done = 0;
         foreach (var id in ids)
@@ -93,24 +94,6 @@ public sealed class RemoveUnplayedSearchTitlesTask(
 
         progress.Report(100);
     }
-
-    // The items any collection or playlist names.
-    private HashSet<Guid> ListedIds() =>
-        [
-            .. libraryManager
-                .GetItemList(
-                    new InternalItemsQuery
-                    {
-                        IncludeItemTypes = [BaseItemKind.BoxSet, BaseItemKind.Playlist],
-                        Recursive = true,
-                        IsDeadPerson = true,
-                    }
-                )
-                .OfType<Folder>()
-                .SelectMany(f => f.LinkedChildren)
-                .Where(c => c.ItemId.HasValue)
-                .Select(c => c.ItemId!.Value),
-        ];
 
     private bool IsKept(
         BaseItem item,

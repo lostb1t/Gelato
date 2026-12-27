@@ -1,3 +1,4 @@
+using Gelato.Services;
 using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -9,7 +10,8 @@ namespace Gelato.ScheduledTasks;
 public sealed class PurgeGelatoTask(
     ILibraryManager libraryManager,
     ILogger<PurgeGelatoTask> log,
-    GelatoManager manager
+    GelatoManager manager,
+    ItemIdLookup lookup
 ) : IScheduledTask
 {
     public string Name => "WARNING: purge all gelato items";
@@ -23,18 +25,11 @@ public sealed class PurgeGelatoTask(
 
     public Task ExecuteAsync(IProgress<double> progress, CancellationToken ct)
     {
-        var items = libraryManager
-            .GetItemList(
+        IReadOnlyList<Guid> Ids(params BaseItemKind[] kinds) =>
+            libraryManager.GetItemIds(
                 new InternalItemsQuery
                 {
-                    IncludeItemTypes =
-                    [
-                        BaseItemKind.Episode,
-                        BaseItemKind.Season,
-                        BaseItemKind.Movie,
-                        BaseItemKind.Series,
-                        BaseItemKind.BoxSet,
-                    ],
+                    IncludeItemTypes = kinds,
                     Recursive = true,
                     HasAnyProviderId = new Dictionary<string, string>
                     {
@@ -50,71 +45,60 @@ public sealed class PurgeGelatoTask(
                     // every linked row would survive the purge, watch state included.
                     IncludeOwnedItems = true,
                 }
-            )
-            .Where(item =>
-            {
-                if (!item.HasStremioId())
-                {
-                    return false;
-                }
+            );
 
-                // A collection lives in Jellyfin's own collections directory, so its path always exists
-                // and the guard below skipped every one of them: a purge left the catalogs' collections
-                // in the library. A collection carrying a Stremio id is one Gelato created.
-                if (item.GetBaseItemKind() == BaseItemKind.BoxSet)
-                {
-                    return true;
-                }
-
-                if (File.Exists(item.Path) || Directory.Exists(item.Path))
-                {
-                    log.LogWarning("Skipping item {ItemId} with local path {Path}", item.Id, item.Path);
-                    return false;
-                }
-
-                return true;
-            })
-            .OrderBy(item => item.GetBaseItemKind() switch
-            {
-                BaseItemKind.Episode => 0,
-                BaseItemKind.Season => 1,
-                _ => 2,
-            })
+        // Ids only, each batch is loaded when it is its turn. What goes with something else is
+        // deleted before it, or its watch state would be left: versions, episodes, seasons.
+        var ids = lookup
+            .StremioNonPrimaries()
+            .Select(v => v.Id)
+            .Concat(Ids(BaseItemKind.Episode))
+            .Concat(Ids(BaseItemKind.Season))
+            .Concat(Ids(BaseItemKind.Movie, BaseItemKind.Series))
+            .Distinct()
             .ToList();
+        var collectionIds = Ids(BaseItemKind.BoxSet);
 
-        var stats = items
-            .GroupBy(i => i.GetBaseItemKind())
-            .ToDictionary(g => g.Key, g => g.Count());
-
-        const int batchSize = 250;
-        var totalItems = items.Count;
+        var stats = new Dictionary<BaseItemKind, int>();
+        var totalItems = ids.Count + collectionIds.Count;
         var processed = 0;
+
+        void Purge(IReadOnlyList<BaseItem> loaded, bool deleteSourceFiles)
+        {
+            var batch = loaded.Where(IsGelatos).ToList();
+            // Unlinked first: Jellyfin asks each item for its media sources before it deletes it,
+            // and a linked version loads every other version of the movie for that.
+            foreach (var version in batch.OfType<Video>().Where(v => v.PrimaryVersionId.HasValue))
+            {
+                version.SetPrimaryVersionId(null);
+            }
+
+            manager.ForgetWatchState(batch, ct);
+            libraryManager.DeleteItemsUnsafeFast(batch, deleteSourceFiles);
+            foreach (var kind in batch.Select(i => i.GetBaseItemKind()))
+            {
+                stats[kind] = stats.GetValueOrDefault(kind) + 1;
+            }
+
+            processed += loaded.Count;
+            progress?.Report(100.0 * processed / totalItems);
+        }
+
+        // A purge is deliberate, so the watch state goes with it. Otherwise Jellyfin parks it
+        // and the next catalog import hands it straight back, which is not what "purge all
+        // gelato items" is asking for.
+        foreach (var batch in libraryManager.LoadInBatches(ids))
+        {
+            ct.ThrowIfCancellationRequested();
+            Purge(batch, deleteSourceFiles: false);
+        }
 
         // Collections are deleted with their folder: the database rows alone would leave
         // "<name> [boxset]/collection.xml" behind, and the next library scan reads it back in.
-        var collections = items.Where(i => i.GetBaseItemKind() == BaseItemKind.BoxSet).ToList();
-        var rest = items.Where(i => i.GetBaseItemKind() != BaseItemKind.BoxSet).ToList();
-
-        foreach (var batch in rest.Chunk(batchSize))
+        foreach (var batch in libraryManager.LoadInBatches(collectionIds))
         {
             ct.ThrowIfCancellationRequested();
-
-            // A purge is deliberate, so the watch state goes with it. Otherwise Jellyfin parks it
-            // and the next catalog import hands it straight back, which is not what "purge all
-            // gelato items" is asking for.
-            manager.ForgetWatchState(batch, ct);
-            libraryManager.DeleteItemsUnsafeFast(batch);
-            processed += batch.Length;
-            progress?.Report((double)processed / totalItems * 100);
-        }
-
-        if (collections.Count > 0)
-        {
-            ct.ThrowIfCancellationRequested();
-            manager.ForgetWatchState(collections, ct);
-            libraryManager.DeleteItemsUnsafeFast(collections, deleteSourceFiles: true);
-            processed += collections.Count;
-            progress?.Report((double)processed / totalItems * 100);
+            Purge(batch, deleteSourceFiles: true);
         }
 
         manager.ClearCache();
@@ -123,5 +107,29 @@ public sealed class PurgeGelatoTask(
         var parts = stats.Select(kv => $"{kv.Key}={kv.Value}");
         log.LogInformation("Deleted: {Stats} (Total={Total})", string.Join(", ", parts), stats.Values.Sum());
         return Task.CompletedTask;
+    }
+
+    private bool IsGelatos(BaseItem item)
+    {
+        if (!item.HasStremioId())
+        {
+            return false;
+        }
+
+        // A collection lives in Jellyfin's own collections directory, so its path always exists
+        // and the guard below skipped every one of them: a purge left the catalogs' collections
+        // in the library. A collection carrying a Stremio id is one Gelato created.
+        if (item.GetBaseItemKind() == BaseItemKind.BoxSet)
+        {
+            return true;
+        }
+
+        if (File.Exists(item.Path) || Directory.Exists(item.Path))
+        {
+            log.LogWarning("Skipping item {ItemId} with local path {Path}", item.Id, item.Path);
+            return false;
+        }
+
+        return true;
     }
 }
