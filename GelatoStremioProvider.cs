@@ -1020,6 +1020,10 @@ public class StremioMeta
     [JsonPropertyName("_tvdbId")]
     public string? TvdbIdExtra { get; set; }
 
+    /// <summary>Where AIOMetadata got the title from: "tmdb", "tvdb", ...</summary>
+    [JsonPropertyName("_metaProvider")]
+    public string? MetaProvider { get; set; }
+
     public DateTime? Released { get; set; }
 
     [JsonConverter(typeof(SafeStringEnumConverter<StremioStatus>))]
@@ -1148,6 +1152,45 @@ public class StremioMeta
             return null;
         }
         return new DateTime(year.Value, 1, 1);
+    }
+
+    /// <summary>
+    /// Moves guessed release times of a series and its episodes to the start of the release day.
+    /// </summary>
+    /// <remarks>
+    /// TMDB has no air times, so AIOMetadata sends 20:00 in the country of origin for a series it
+    /// takes from TMDB (noon UTC for a country it does not know). The unreleased filter hid an
+    /// episode out since the morning until then. Other providers send real times, and a real
+    /// 20:00 looks the same, so only the provider tells them apart. Only for a meta as the addon
+    /// sent it: a second call would take the start of the day for a guess.
+    /// </remarks>
+    public void ReleaseFromStartOfDay()
+    {
+        if (
+            Type != StremioMediaType.Series
+            || !string.Equals(MetaProvider, "tmdb", StringComparison.OrdinalIgnoreCase)
+        )
+            return;
+
+        Released = StartOfReleaseDay(Released);
+        foreach (var video in Videos ?? [])
+            video.Released = StartOfReleaseDay(video.Released);
+    }
+
+    /// <summary>
+    /// Midnight in the country of origin, 20 hours before the guess, but not before the release
+    /// date begins in UTC: Jellyfin shows an episode's date in UTC, and midnight in Seoul would
+    /// show the day before.
+    /// </summary>
+    private static DateTime? StartOfReleaseDay(DateTime? guess)
+    {
+        if (guess?.ToUniversalTime() is not { } time)
+            return null;
+
+        // 20:00 is between 07:00 UTC (New Zealand) and 06:00 UTC the day after (Hawaii).
+        var date = time.AddHours(-7).Date;
+        var midnight = time.AddHours(-20);
+        return midnight > date ? midnight : date;
     }
 
     /// <summary>
