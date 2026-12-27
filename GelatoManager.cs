@@ -3178,6 +3178,8 @@ public sealed class GelatoManager(
         {
             persistence.SaveItems(allNewEpisodes, ct);
             await ReattachWatchStateAsync(allNewEpisodes, ct).ConfigureAwait(false);
+            if (!series.HasStremioId())
+                DropPositionsPastTheEnd(allNewEpisodes);
         }
 
         foreach (var (episode, twin) in twins)
@@ -4182,6 +4184,62 @@ public sealed class GelatoManager(
 
         if (reattached > 0)
             _log.LogDebug("Reattached watch state for {Count} item(s)", reattached);
+    }
+
+    /// <summary>
+    /// Clears a resume position that lies past the end of an episode just added to a local series.
+    /// </summary>
+    /// <remarks>
+    /// Jellyfin keeps the watch state of a removed file of several episodes (S01E01-E02) under the
+    /// number of the first, so Gelato's episode for that one gets it back. Stopped in a later
+    /// episode, the position is one this episode does not have. The rest of the state stays.
+    /// </remarks>
+    private void DropPositionsPastTheEnd(IEnumerable<Episode> episodes)
+    {
+        foreach (var episode in episodes)
+        {
+            if (
+                episode.RunTimeTicks is not > 0
+                || episode.UserData?.Any(d => d.PlaybackPositionTicks >= episode.RunTimeTicks)
+                    != true
+            )
+                continue;
+
+            foreach (var user in userManager.GetUsers())
+            {
+                try
+                {
+                    if (
+                        userDataManager.GetUserData(user, episode) is not { } data
+                        || data.PlaybackPositionTicks < episode.RunTimeTicks
+                    )
+                        continue;
+
+                    data.PlaybackPositionTicks = 0;
+                    userDataManager.SaveUserData(
+                        user,
+                        episode,
+                        data,
+                        UserDataSaveReason.UpdateUserData,
+                        CancellationToken.None
+                    );
+                    _log.LogDebug(
+                        "Dropped a resume position past the end of {Name} ({Id})",
+                        episode.Name,
+                        episode.Id
+                    );
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(
+                        ex,
+                        "Could not drop the resume position past the end of {Name} ({Id})",
+                        episode.Name,
+                        episode.Id
+                    );
+                }
+            }
+        }
     }
 
     private async Task<BaseItem?> SaveItemAsync(BaseItem item, Folder parent, CancellationToken ct)
