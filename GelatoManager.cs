@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Gelato.Config;
 using Gelato.Decorators;
+using Gelato.Decorators.MediaSources;
 using Gelato.Providers;
 using Gelato.RemuxDb;
 using Gelato.Services;
@@ -1684,6 +1685,75 @@ public sealed class GelatoManager(
         return count;
     }
 
+    /// <summary>
+    /// How many versions of a movie or episode a user's streams make, the addon's first ones.
+    /// Jellyfin loads and saves a title with all its versions, so each one makes its page, and
+    /// every listing it is in, slower. <see cref="LimitVersions"/> keeps a few more.
+    /// </summary>
+    internal const int MaxVersions = 100;
+
+    /// <summary>The titles <see cref="LimitVersions"/> has logged since the server started.</summary>
+    private readonly ConcurrentDictionary<Guid, byte> _limited = new();
+
+    /// <summary>
+    /// Cuts the streams after the first <see cref="MaxVersions"/>, but for the ones playback goes
+    /// on with: those a user is part way through, and the first of the binge group the episode
+    /// follows when none before the cut is of it. A link listed twice is one row, so it counts once.
+    /// </summary>
+    private void LimitVersions(
+        Video video,
+        Guid userId,
+        List<StremioStream> streams,
+        IReadOnlyDictionary<Guid, Video> rows
+    )
+    {
+        var seen = new HashSet<Guid>();
+        var cut = streams.FindIndex(s => seen.Add(s.GetGuid()) && seen.Count > MaxVersions);
+        if (cut < 0)
+            return;
+
+        if (_limited.TryAdd(video.Id, 0))
+        {
+            _log.LogInformation(
+                "{Name}: the addon lists {Count} streams, the first {Limit} become versions",
+                video.Name,
+                streams.Count,
+                MaxVersions
+            );
+        }
+
+        var first = streams.Take(cut).Select(s => s.GetGuid()).ToHashSet();
+        var rest = streams
+            .Skip(cut)
+            .Select(s => (Stream: s, Guid: s.GetGuid()))
+            .Where(s => !first.Contains(s.Guid))
+            .DistinctBy(s => s.Guid)
+            .ToList();
+
+        var resumed = idLookup.WithResumePoint(
+            rest.Select(s => rows.GetValueOrDefault(s.Guid)?.Id).OfType<Guid>().ToList()
+        );
+        var followed =
+            cache.TryGet(
+                GelatoCache.BingeGroups,
+                VersionOrder.BingeKey(userId, video.Id),
+                out string? group
+            )
+            && group is not null
+            && !streams.Take(cut).Any(s => s.BehaviorHints?.BingeGroup == group)
+                ? rest.Find(s => s.Stream.BehaviorHints?.BingeGroup == group).Stream
+                : null;
+
+        streams.RemoveRange(cut, streams.Count - cut);
+        streams.AddRange(
+            rest.Where(s =>
+                    ReferenceEquals(s.Stream, followed)
+                    || (rows.TryGetValue(s.Guid, out var row) && resumed.Contains(row.Id))
+                )
+                .Select(s => s.Stream)
+        );
+    }
+
     private async Task<int> SyncStreamsCore(BaseItem item, Guid userId, CancellationToken ct)
     {
         _log.LogDebug($"SyncStreams for {item.Id}");
@@ -1878,6 +1948,8 @@ public sealed class GelatoManager(
                 );
             }
         }
+
+        LimitVersions(video, userId, acceptable!, existingByGuid);
 
         var rowsDone = stopwatch.Elapsed;
         var upsertedStreams = new List<Video>();

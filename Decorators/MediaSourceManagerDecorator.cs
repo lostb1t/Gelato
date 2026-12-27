@@ -76,7 +76,7 @@ public sealed class MediaSourceManagerDecorator : IMediaSourceManager
             manager,
             localization
         );
-        Order = new VersionOrder(this, libraryManager, userDataManager, cache);
+        Order = new VersionOrder(this, libraryManager, userDataManager, manager, cache);
         Playback = new PlaybackPreparation(
             this,
             inner,

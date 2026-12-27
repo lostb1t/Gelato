@@ -327,6 +327,23 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
             .ToHashSet();
     }
 
+    /// <summary>Which of <paramref name="itemIds"/> any user is part way through.</summary>
+    public IReadOnlySet<Guid> WithResumePoint(IReadOnlyList<Guid> itemIds)
+    {
+        if (itemIds.Count == 0)
+        {
+            return new HashSet<Guid>();
+        }
+
+        using var db = dbFactory.CreateDbContext();
+        return db
+            .UserData.AsNoTracking()
+            .Where(u => u.PlaybackPositionTicks > 0 && itemIds.Contains(u.ItemId))
+            .Select(u => u.ItemId)
+            .Distinct()
+            .ToHashSet();
+    }
+
     /// <summary>
     /// The collections Jellyfin made for a TMDB collection (the library option "Automatically add
     /// to collection"), each with the movies it holds, stream rows left out.
