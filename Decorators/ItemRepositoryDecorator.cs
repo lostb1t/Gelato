@@ -4,12 +4,14 @@
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using Gelato.Services;
+using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Querying;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 
 namespace Gelato.Decorators;
 
@@ -17,7 +19,8 @@ public sealed class GelatoItemRepository(
     IItemRepository inner,
     IHttpContextAccessor http,
     ItemWriteCounter writes,
-    ItemIdLookup lookup
+    ItemIdLookup lookup,
+    ILogger<GelatoItemRepository> log
 ) : IItemRepository
 {
     private static readonly BaseItemKind[] ListScopeMediaKinds =
@@ -50,7 +53,35 @@ public sealed class GelatoItemRepository(
 
     public QueryResult<BaseItem> GetItems(InternalItemsQuery filter)
     {
-        return inner.GetItems(ApplyFilters(filter));
+        filter = ApplyFilters(filter);
+        if (!MayHoldManyVersions(filter))
+            return inner.GetItems(filter);
+
+        // As Jellyfin's own GetItems: without a page to cut, the total is the list's length.
+        if (
+            !filter.EnableTotalRecordCount
+            || (!filter.Limit.HasValue && (filter.StartIndex ?? 0) == 0)
+        )
+        {
+            var all = GetIdsThenItems(filter);
+            return new QueryResult<BaseItem>(filter.StartIndex, all.Count, all);
+        }
+
+        var start = filter.StartIndex ?? 0;
+        var limit = filter.Limit;
+        // Jellyfin adds these when it prepares a query that has a limit (PrepareFilterQuery).
+        if (filter.EnableGroupByMetadataKey)
+            limit += 4;
+
+        // Every id, so the total comes with it, and the page is cut here.
+        filter.StartIndex = null;
+        filter.Limit = null;
+        var ids = inner.GetItemIdsList(filter);
+        filter.StartIndex = start;
+        filter.Limit = limit;
+
+        var page = ids.Skip(start).Take(limit ?? int.MaxValue).ToArray();
+        return new QueryResult<BaseItem>(start, ids.Count, LoadSeparately(page, filter));
     }
 
     public IReadOnlyList<Guid> GetItemIdsList(InternalItemsQuery filter) =>
@@ -58,7 +89,82 @@ public sealed class GelatoItemRepository(
 
     public IReadOnlyList<BaseItem> GetItemList(InternalItemsQuery filter)
     {
-        return inner.GetItemList(ApplyFilters(filter));
+        filter = ApplyFilters(filter);
+        return MayHoldManyVersions(filter)
+            ? GetIdsThenItems(filter)
+            : inner.GetItemList(filter);
+    }
+
+    private IReadOnlyList<BaseItem> GetIdsThenItems(InternalItemsQuery filter) =>
+        // Jellyfin itself reads the ids first for a random order.
+        filter.OrderBy.Any(o => o.OrderBy == ItemSortBy.Random)
+            ? inner.GetItemList(filter)
+            : LoadSeparately([.. inner.GetItemIdsList(filter)], filter);
+
+    /// <summary>
+    /// The items with those ids, in that order, with what <paramref name="filter"/> asks to load,
+    /// each joined table with a query of its own.
+    /// </summary>
+    private IReadOnlyList<BaseItem> LoadSeparately(Guid[] ids, InternalItemsQuery filter)
+    {
+        // No ids would mean no filter: the whole library.
+        if (ids.Length == 0)
+            return [];
+
+        log.LogDebug("Listing: loading {Count} item(s) by id", ids.Length);
+        var query = LibraryLoads.ByIds(ids);
+        query.DtoOptions = filter.DtoOptions;
+        query.SkipDeserialization = filter.SkipDeserialization;
+        query.IncludeExtras = filter.IncludeExtras;
+        var items = inner.GetItemList(query).ToDictionary(i => i.Id);
+        return [.. ids.Where(items.ContainsKey).Select(id => items[id])];
+    }
+
+    private static readonly BaseItemKind[] VersionedKinds =
+    [
+        BaseItemKind.Movie,
+        BaseItemKind.Episode,
+        BaseItemKind.Video,
+        BaseItemKind.MusicVideo,
+    ];
+
+    /// <summary>
+    /// Whether the query can return a title with so many versions that Jellyfin's joined query
+    /// takes hundreds of megabytes for it (<see cref="LibraryLoads"/>). Then the ids are read
+    /// first and the items by id. Every other listing goes to Jellyfin as it is.
+    /// </summary>
+    private bool MayHoldManyVersions(InternalItemsQuery filter)
+    {
+        var types = filter.IncludeItemTypes;
+        if (types.Length != 0 && !types.Intersect(VersionedKinds).Any())
+            return false;
+
+        // Trailers load a table of their own that a query by id does not ask for.
+        if (filter.TrailerTypes.Length != 0 || types.Contains(BaseItemKind.Trailer))
+            return false;
+
+        var titles = GetManyVersions();
+        return titles.Count != 0
+            && (filter.ItemIds.Length == 0 || filter.ItemIds.Any(titles.Contains));
+    }
+
+    private sealed record ManyVersions(long Version, IReadOnlySet<Guid> Ids);
+
+    private volatile ManyVersions _manyVersions;
+
+    // Kept like the unreleased set, until the next item write. Reading it costs 0.1 ms per
+    // thousand links.
+    private IReadOnlySet<Guid> GetManyVersions()
+    {
+        var version = writes.Version;
+        var kept = _manyVersions;
+        if (kept is not null && kept.Version == version)
+            return kept.Ids;
+
+        var read = new ManyVersions(version, lookup.WithManyVersions());
+        if (writes.IsCounting)
+            _manyVersions = read;
+        return read.Ids;
     }
 
     private InternalItemsQuery ApplyFilters(InternalItemsQuery filter)
@@ -376,7 +482,25 @@ public sealed class GelatoItemRepository(
     )
     {
         ExcludePending(filter);
-        return inner.GetLatestItemList(filter, collectionType);
+        if (!MayHoldManyVersions(filter))
+            return inner.GetLatestItemList(filter, collectionType);
+
+        // There is no query for the ids of this list, so it is asked for without the tables that
+        // multiply a title's versions, and its items are loaded after it.
+        var (options, skip) = (filter.DtoOptions, filter.SkipDeserialization);
+        filter.DtoOptions = new DtoOptions(false) { EnableImages = false, EnableUserData = false };
+        filter.SkipDeserialization = true;
+        Guid[] ids;
+        try
+        {
+            ids = [.. inner.GetLatestItemList(filter, collectionType).Select(i => i.Id)];
+        }
+        finally
+        {
+            (filter.DtoOptions, filter.SkipDeserialization) = (options, skip);
+        }
+
+        return LoadSeparately(ids, filter);
     }
 
     public QueryResult<(BaseItem Item, ItemCounts ItemCounts)> GetGenres(
