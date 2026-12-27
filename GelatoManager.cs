@@ -1723,6 +1723,15 @@ public sealed class GelatoManager(
             return 0;
         }
 
+        // A library folder that is removed moves its movies without waiting for their syncs, and the
+        // addon can take seconds: the folder the movie is in by now, null when it waits for one.
+        var knownParentId = video.ParentId;
+        Folder? CurrentParent()
+        {
+            var current = libraryManager.GetItemById(video.Id) ?? video;
+            return current.ParentId == knownParentId ? parent : current.GetParent() as Folder;
+        }
+
         var uri = StremioUri.FromBaseItem(video);
         if (uri is null)
         {
@@ -1886,6 +1895,7 @@ public sealed class GelatoManager(
         var remuxDbDone = stopwatch.Elapsed;
         var libraryOptions = libraryManager.GetLibraryOptions(video);
         var mediaInfo = new List<PendingMediaInfo>();
+        var rowParent = CurrentParent();
 
         for (var i = 0; i < acceptable.Count; i++)
         {
@@ -1945,7 +1955,7 @@ public sealed class GelatoManager(
             CopyVersionMetadata(video, streamItem);
             streamItem.Path = path;
             streamItem.IsVirtualItem = false;
-            streamItem.SetParent(parent);
+            streamItem.SetParent(rowParent);
 
             var users = streamItem.GelatoData<List<Guid>>("userIds") ?? [];
             if (!users.Contains(userId))
@@ -2068,6 +2078,19 @@ public sealed class GelatoManager(
         }
 
         persistence.SaveItems(toSave, ct);
+
+        // Moved between the look at its folder and the save: rows in the old one would be deleted
+        // with it.
+        var movedTo = CurrentParent();
+        if (movedTo?.Id != rowParent?.Id)
+        {
+            foreach (var row in kept)
+            {
+                row.SetParent(movedTo);
+            }
+
+            persistence.SaveItems(kept, ct);
+        }
 
         // Rows are loaded here straight from the database, and saved around LibraryManager: without
         // this, version pages and the source list keep getting the rows as they were cached before.
