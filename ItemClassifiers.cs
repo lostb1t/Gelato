@@ -24,6 +24,12 @@ public static class ItemClassifiers
     }
 
     /// <summary>
+    /// Whether another plugin's channel owns the item. It has no file path, so it would otherwise
+    /// pass for a local series, but what is below it is the channel's to fill.
+    /// </summary>
+    public static bool IsChannelItem(this BaseItem item) => item.ChannelId != Guid.Empty;
+
+    /// <summary>
     /// Whether the item is a stream row: one stream of a movie/episode, saved as a version of it
     /// and tagged <see cref="GelatoManager.StreamTag"/>.
     /// </summary>

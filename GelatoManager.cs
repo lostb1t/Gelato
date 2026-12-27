@@ -2780,6 +2780,9 @@ public sealed class GelatoManager(
 
         Series series;
 
+        if (existingSeries?.IsChannelItem() == true)
+            return existingSeries;
+
         if (existingSeries is not null)
         {
             // Local (non-gelato) series — use as-is, no creation needed
@@ -3560,7 +3563,9 @@ public sealed class GelatoManager(
                 )
                 .OfType<Series>()
                 .Where(s =>
-                    !s.HasStremioId() && GelatoStremioProvider.HasMetaId(s.ProviderIds)
+                    !s.HasStremioId()
+                    && !s.IsChannelItem()
+                    && GelatoStremioProvider.HasMetaId(s.ProviderIds)
                 )
                 .ToList()
             : [];
@@ -3746,6 +3751,7 @@ public sealed class GelatoManager(
             .OfType<Series>()
             .Where(s =>
                 !s.HasStremioId()
+                && !s.IsChannelItem()
                 && s.Status != SeriesStatus.Continuing // continuing handled in pass 2
                 && GelatoStremioProvider.HasMetaId(s.ProviderIds)
             )
