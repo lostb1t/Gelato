@@ -80,6 +80,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<IHostedService, UpgradeRepairService>();
         services.AddSingleton<IHostedService, StreamUserDataSync>();
         services.AddSingleton<IHostedService, PendingSearchTitlesRelease>();
+        services.AddSingleton<IHostedService, MultiEpisodeFileWatchState>();
         services.AddSingleton<IHostedService, PreProbeNextEpisodeService>();
         services.AddSingleton<IHostedService, LegacyRowAdoptionService>();
         services.AddSingleton<IHostedService, ParkedItemAdoption>();

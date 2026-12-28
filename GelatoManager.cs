@@ -2755,7 +2755,7 @@ public sealed class GelatoManager(
     /// episodes (S01E01-E02) every one up to the last. The end is read from a file name or an NFO:
     /// one too far off to be true is ignored, or it would take the whole season's slots.
     /// </summary>
-    private static IEnumerable<int> EpisodeNumbers(Episode episode)
+    internal static IEnumerable<int> EpisodeNumbers(Episode episode)
     {
         var first = episode.IndexNumber!.Value;
         var more = (long)(episode.IndexNumberEnd ?? first) - first;
@@ -3258,7 +3258,7 @@ public sealed class GelatoManager(
             persistence.SaveItems(allNewEpisodes, ct);
             await ReattachWatchStateAsync(allNewEpisodes, ct).ConfigureAwait(false);
             if (!series.HasStremioId())
-                DropPositionsPastTheEnd(allNewEpisodes);
+                SettleReattachedState(allNewEpisodes);
         }
 
         foreach (var (episode, twin) in twins)
@@ -4269,35 +4269,40 @@ public sealed class GelatoManager(
     }
 
     /// <summary>
-    /// Clears a resume position that lies past the end of an episode just added to a local series.
+    /// Saves the watch state an episode just added to a local series got back, without a resume
+    /// position that lies past its end.
     /// </summary>
     /// <remarks>
     /// Jellyfin keeps the watch state of a removed file of several episodes (S01E01-E02) under the
     /// number of the first, so Gelato's episode for that one gets it back. Stopped in a later
     /// episode, the position is one this episode does not have. The rest of the state stays.
+    /// It is saved in any case: Jellyfin's listings show the state it cached for the episode's id
+    /// before the file came, until the next save. That also evens out the rows under the
+    /// episode's other keys, which <see cref="MultiEpisodeFileWatchState"/> does not know.
     /// </remarks>
-    private void DropPositionsPastTheEnd(IEnumerable<Episode> episodes)
+    private void SettleReattachedState(IEnumerable<Episode> episodes)
     {
-        foreach (var episode in episodes)
+        foreach (var added in episodes.Where(e => e.UserData?.Count > 0))
         {
-            if (
-                episode.RunTimeTicks is not > 0
-                || episode.UserData?.Any(d => d.PlaybackPositionTicks >= episode.RunTimeTicks)
-                    != true
-            )
-                continue;
+            // The library manager's copy, or it would go on showing what it read before a save.
+            var episode = libraryManager.GetItemById(added.Id) as Episode ?? added;
+            episode.UserData = added.UserData;
 
-            foreach (var user in userManager.GetUsers())
+            foreach (var userId in added.UserData.Select(d => d.UserId).Distinct().ToList())
             {
                 try
                 {
                     if (
-                        userDataManager.GetUserData(user, episode) is not { } data
-                        || data.PlaybackPositionTicks < episode.RunTimeTicks
+                        userManager.GetUserById(userId) is not { } user
+                        || userDataManager.GetUserData(user, episode) is not { } data
                     )
                         continue;
 
-                    data.PlaybackPositionTicks = 0;
+                    var pastTheEnd =
+                        episode.RunTimeTicks is > 0
+                        && data.PlaybackPositionTicks >= episode.RunTimeTicks;
+                    if (pastTheEnd)
+                        data.PlaybackPositionTicks = 0;
                     userDataManager.SaveUserData(
                         user,
                         episode,
@@ -4305,17 +4310,20 @@ public sealed class GelatoManager(
                         UserDataSaveReason.UpdateUserData,
                         CancellationToken.None
                     );
-                    _log.LogDebug(
-                        "Dropped a resume position past the end of {Name} ({Id})",
-                        episode.Name,
-                        episode.Id
-                    );
+                    if (pastTheEnd)
+                    {
+                        _log.LogDebug(
+                            "Dropped a resume position past the end of {Name} ({Id})",
+                            episode.Name,
+                            episode.Id
+                        );
+                    }
                 }
                 catch (Exception ex)
                 {
                     _log.LogWarning(
                         ex,
-                        "Could not drop the resume position past the end of {Name} ({Id})",
+                        "Could not settle the watch state of {Name} ({Id})",
                         episode.Name,
                         episode.Id
                     );
