@@ -328,6 +328,10 @@ internal sealed class PlaybackPreparation(
                 user
             );
             selected = Select(sources) ?? selected;
+
+            // It found the stream dead: chosen again, as a playback that comes later would.
+            if (canMoveOn && decorator.Failover.DeadRecently(PreProbes.PreProbeKey(selected)))
+                return await PlayNextAsync().ConfigureAwait(false);
         }
 
         // RemuxDB's media info plays as it is and is probed afterwards, unless it lacks what the
@@ -370,6 +374,7 @@ internal sealed class PlaybackPreparation(
             //  var subtitleTask = DownloadSubtitles((Video)owner, ct);
 
             await Task.WhenAll(metadataTask, segmentTask).ConfigureAwait(false);
+            var answered = await metadataTask.ConfigureAwait(false);
 
             // The debrid service's clip: its runtime and tracks are not saved on the row, so the
             // row is neither listed as a clip nor kept with the clip's details once the file is
@@ -379,6 +384,7 @@ internal sealed class PlaybackPreparation(
             // this request goes by the clip, and the row gets RemuxDB's details back below.
             var keepsDetails =
                 !uncached
+                && answered
                 && remuxDbDetails is not null
                 && owner is Video probedVideo
                 && remuxDb.FoundClip(probedVideo);
@@ -399,7 +405,7 @@ internal sealed class PlaybackPreparation(
                         if (
                             owner is Video probedRow
                             && probedRow.IsStreamRow()
-                            && !remuxDb.OnProbed(probedRow, libraryOptions)
+                            && !(answered && remuxDb.OnProbed(probedRow, libraryOptions))
                             && remuxDbDetails is not null
                         )
                         {
@@ -446,9 +452,10 @@ internal sealed class PlaybackPreparation(
             if (preProbe && (probed is null || NeedsProbe(probed, owner)))
                 decorator.PreProbes.MarkPreProbeFailed(probeKey);
 
-            // No video at all: a dead stream, which a playback that may moves on from. One that
-            // is only short (a clip) plays.
-            if ((preProbe || canMoveOn) && (probed is null || !HasVideo(probed)))
+            // Not readable, or no video at all: a dead stream, which a playback that may moves on
+            // from. RemuxDB's tracks are on the row all the same. One that is only short (a clip)
+            // plays.
+            if ((preProbe || canMoveOn) && (!answered || probed is null || !HasVideo(probed)))
             {
                 decorator.Failover.MarkDead(probeKey);
                 if (canMoveOn)
@@ -458,16 +465,7 @@ internal sealed class PlaybackPreparation(
                         "A stream of {Item} did not start: its probe found no video",
                         item.Name
                     );
-                    return await GetPlaybackMediaSourcesCore(
-                            item,
-                            user,
-                            allowMediaProbe,
-                            enablePathSubstitution,
-                            requestedSourceId,
-                            false,
-                            ct
-                        )
-                        .ConfigureAwait(false);
+                    return await PlayNextAsync().ConfigureAwait(false);
                 }
             }
 
@@ -572,6 +570,18 @@ internal sealed class PlaybackPreparation(
             var s = SelectByIdOrFirst(list, mediaSourceId);
             return s is null || preProbe ? s : decorator.Failover.FailedOver(list, s);
         }
+
+        // Once more from the start: FailOver passes over the stream marked dead since.
+        Task<IReadOnlyList<MediaSourceInfo>> PlayNextAsync() =>
+            GetPlaybackMediaSourcesCore(
+                item,
+                user,
+                allowMediaProbe,
+                enablePathSubstitution,
+                requestedSourceId,
+                false,
+                ct
+            );
 
         // Gelato's sources name their item in the ETag (the first stream carries the movie's id).
         // Jellyfin's own, like a file merged in as a version, use the item's id.

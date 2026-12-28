@@ -113,6 +113,9 @@ internal sealed class PreProbes(
             return;
         }
 
+        // Kept now: the page's answer hides the link from the client in this very source.
+        var link = source.Path;
+
         // Not in the request's context: the request is over when this runs, and the source list it
         // builds must not see it as a page visit again.
         var pending = new CancellationTokenSource();
@@ -137,7 +140,7 @@ internal sealed class PreProbes(
                     _pendingPreProbe.TryRemove(
                         new KeyValuePair<string, CancellationTokenSource>(pendingKey, pending)
                     );
-                    await PreProbeAsync(item, source, user).ConfigureAwait(false);
+                    await PreProbeAsync(item, source, link, user).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -155,7 +158,7 @@ internal sealed class PreProbes(
     /// Prepares the source for playback as a playback request would: probes it when it needs one
     /// and looks its segments up. Does nothing for a source already being prepared.
     /// </summary>
-    private async Task PreProbeAsync(BaseItem item, MediaSourceInfo source, User user)
+    private async Task PreProbeAsync(BaseItem item, MediaSourceInfo source, string? link, User user)
     {
         var key = PreProbeKey(source);
         if (PreProbeFailedRecently(key) || PreparedForPlaybackRecently(key))
@@ -226,7 +229,7 @@ internal sealed class PreProbes(
             if (
                 GelatoPlugin.Instance!.Configuration.PlaybackFailover
                 && !PlaybackPreparation.NeedsProbe(source)
-                && StreamLinks.AsHttpUri(source.Path) is { } uri
+                && StreamLinks.AsHttpUri(link) is { } uri
             )
             {
                 var reason = await StreamLinks
@@ -351,7 +354,7 @@ internal sealed class PreProbes(
             && !IsPlaceholder(sources[0])
             && !StreamLinks.IsOnStreamingServer(sources[0].Path)
         )
-            await PreProbeAsync(item, sources[0], user).ConfigureAwait(false);
+            await PreProbeAsync(item, sources[0], sources[0].Path, user).ConfigureAwait(false);
     }
 
     /// <summary>

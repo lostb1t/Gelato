@@ -117,5 +117,5 @@ internal sealed class StreamFailover(
         cache.Set(GelatoCache.Probes, "dead|" + key, true, PreProbes.PreProbeRetry);
     }
 
-    private bool DeadRecently(string key) => cache.Contains(GelatoCache.Probes, "dead|" + key);
+    internal bool DeadRecently(string key) => cache.Contains(GelatoCache.Probes, "dead|" + key);
 }
