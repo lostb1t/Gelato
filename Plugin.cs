@@ -87,7 +87,14 @@ public class GelatoPlugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
         var cfg = (PluginConfiguration)configuration;
-        var treesChanged = Configuration.ExtendLocalSeriesTrees != cfg.ExtendLocalSeriesTrees;
+        var treesChanged =
+            Configuration.ExtendLocalSeriesTrees != cfg.ExtendLocalSeriesTrees
+            || (
+                cfg.ExtendLocalSeriesTrees
+                && !Configuration
+                    .ExtendLocalSeriesTreesExcept.ToHashSet(StringComparer.OrdinalIgnoreCase)
+                    .SetEquals(cfg.ExtendLocalSeriesTreesExcept)
+            );
         base.UpdateConfiguration(cfg);
 
         // Everything that came from the old configuration or the addon as it was: a changed
@@ -99,13 +106,14 @@ public class GelatoPlugin : BasePlugin<PluginConfiguration>, IHasWebPages
         _manager.AdoptParkedSoon();
 
         // The task adds the missing seasons and episodes to local series, or removes them once
-        // the setting is off. Jellyfin starts it now when idle; a run in progress read the old
+        // the setting is off or leaves their library out. Jellyfin starts it now when idle; a run in progress read the old
         // value, so it runs once more after that one (its queue holds a task once).
         if (treesChanged)
         {
             _log.LogInformation(
-                "Extending local series trees turned {State}, queueing the series tree sync",
-                cfg.ExtendLocalSeriesTrees ? "on" : "off"
+                "Extending local series trees is {State}, except in {Count} libraries, queueing the series tree sync",
+                cfg.ExtendLocalSeriesTrees ? "on" : "off",
+                cfg.ExtendLocalSeriesTreesExcept.Count
             );
             _taskManager.QueueScheduledTask<SyncSeriesTreesTask>();
         }

@@ -89,6 +89,8 @@ export default function (view) {
   const txtStreamTTL = page.querySelector('#txtStreamTTL');
   const chkEnableMixed = page.querySelector('#chkEnableMixed');
   const chkExtendLocalSeriesTrees = page.querySelector('#chkExtendLocalSeriesTrees');
+  const treeExceptions = page.querySelector('#treeExceptions');
+  const treeExceptionsList = page.querySelector('#treeExceptionsList');
   const chkAddonSearch = page.querySelector('#chkAddonSearch');
   const chkFilterUnreleased = page.querySelector('#chkFilterUnreleased');
   const txtBufferDays = page.querySelector('#txtBufferDays');
@@ -682,6 +684,34 @@ export default function (view) {
     }
   }
 
+  // The libraries whose own series are not extended. Only asked for while series are.
+  function fillTreeExceptions(ids) {
+    treeExceptionsList.replaceChildren(...libraries.filter(l => libraryFits(l, 'series')).map(l => {
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = l.Id;
+      input.checked = ids.includes(l.Id);
+      const label = tableCheckbox(input);
+      label.style.display = 'flex';
+      label.querySelector('.checkboxLabel').textContent = l.Name;
+      return label;
+    }));
+    showTreeExceptions();
+  }
+
+  function showTreeExceptions() {
+    treeExceptions.hidden = !chkExtendLocalSeriesTrees.checked || !treeExceptionsList.childElementCount;
+  }
+
+  // What the list doesn't show stays as saved: the libraries may not have loaded.
+  function pickedTreeExceptions(saved) {
+    const boxes = [...treeExceptionsList.querySelectorAll('input')];
+    return saved.filter(id => !boxes.some(b => b.value === id))
+      .concat(boxes.filter(b => b.checked).map(b => b.value));
+  }
+
+  chkExtendLocalSeriesTrees.addEventListener('change', showTreeExceptions);
+
   // A checkbox of the table in the markup Jellyfin's own component builds around one, so it
   // looks like those on the other tabs. The classes alone style it.
   function tableCheckbox(input) {
@@ -1021,6 +1051,7 @@ export default function (view) {
       if (txtStreamTTL) txtStreamTTL.value = cfg.StreamTTL || 3600;
       if (chkEnableMixed) chkEnableMixed.checked = cfg.EnableMixed ?? true;
       if (chkExtendLocalSeriesTrees) chkExtendLocalSeriesTrees.checked = cfg.ExtendLocalSeriesTrees ?? false;
+      fillTreeExceptions(cfg.ExtendLocalSeriesTreesExcept || []);
       // The setting says the opposite of the switch, as in the setup assistant.
       if (chkAddonSearch) chkAddonSearch.checked = !cfg.DisableSearch;
       if (chkFilterUnreleased) chkFilterUnreleased.checked = cfg.FilterUnreleased || false;
@@ -1073,6 +1104,7 @@ export default function (view) {
       cfg.StreamTTL = parseInt(txtStreamTTL.value) || 3600;
       cfg.EnableMixed = chkEnableMixed.checked;
       cfg.ExtendLocalSeriesTrees = chkExtendLocalSeriesTrees.checked;
+      cfg.ExtendLocalSeriesTreesExcept = pickedTreeExceptions(cfg.ExtendLocalSeriesTreesExcept || []);
 
       cfg.DisableSearch = !chkAddonSearch.checked;
       cfg.FilterUnreleased = chkFilterUnreleased.checked;
