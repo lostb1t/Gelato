@@ -256,7 +256,11 @@
   padding: 1.1em 1.3em .4em;
   border: 1px solid var(--g-line);
   border-radius: var(--g-radius);
-  background: var(--g-card);
+  /* A skin's page can have a pattern or a picture: the skin's own colour (applyThemePanel) and a
+     blur keep it from showing through the text. */
+  background: linear-gradient(var(--g-card), var(--g-card)),
+    color-mix(in srgb, var(--g-panel, transparent) 75%, transparent);
+  backdrop-filter: blur(14px);
 }
 
 #gelatoConfigurationPage .gelatoCard > h3 {

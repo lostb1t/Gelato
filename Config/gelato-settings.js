@@ -1,7 +1,7 @@
 // The settings page: its tabs, the libraries and catalogs, the save. Jellyfin loads it as the page's
 // controller (data-controller in config.html) and calls the default export with the page.
 
-import { pluginId, errorText, checkAddon, renderAddonCard, drawLogos, applyThemeAccent } from './configurationpage?name=gelato-common.js';
+import { pluginId, errorText, checkAddon, renderAddonCard, drawLogos, applyThemeAccent, applyThemePanel } from './configurationpage?name=gelato-common.js';
 import { openSetup, setupOfferedThisTab } from './configurationpage?name=gelato-setup.js';
 import { createStatus } from './configurationpage?name=gelato-status.js';
 
@@ -56,6 +56,7 @@ export default function (view) {
     });
     // Again on every switch: a skin's stylesheet may apply after the page has opened.
     applyThemeAccent(page, page.querySelector('#btnSave'));
+    applyThemePanel(page);
     moveInk(tab);
     revealTab(tab);
     try { sessionStorage.setItem(TAB_KEY, tab.dataset.tab); } catch (_) { /* private mode */ }
@@ -1326,7 +1327,10 @@ export default function (view) {
   function init() {
     drawLogos(page);
     // A skin's stylesheet can come in late: look at its colour once more when it is likely there.
-    setTimeout(() => applyThemeAccent(page, page.querySelector('#btnSave')), 1500);
+    setTimeout(() => {
+      applyThemeAccent(page, page.querySelector('#btnSave'));
+      applyThemePanel(page);
+    }, 1500);
     form.addEventListener("submit", saveConfig);
     txtCatalogSearch.addEventListener('input', renderCatalogs);
     chkFilterUnreleased.addEventListener('change', showUnreleasedHint);
