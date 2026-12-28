@@ -188,20 +188,20 @@ internal sealed class StreamProbe(
                 if (remuxDb.GetRemuxDbDetails(row) is not { } before)
                     return;
 
-                await ProbeStreamAsync(row, row.Path, CancellationToken.None)
+                var answered = await ProbeStreamAsync(row, row.Path, CancellationToken.None)
                     .ConfigureAwait(false);
 
                 await SaveProbedAsync(
                         row,
                         () =>
                         {
-                            if (remuxDb.FoundClip(row))
+                            if (answered && remuxDb.FoundClip(row))
                             {
                                 remuxDb.RestoreOverClip(row, before);
                                 return true;
                             }
 
-                            if (!remuxDb.OnProbed(row, libraryOptions))
+                            if (!answered || !remuxDb.OnProbed(row, libraryOptions))
                             {
                                 // A dead link: keep RemuxDB's, and try again on the next playback.
                                 remuxDb.Restore(row, before);
@@ -230,7 +230,11 @@ internal sealed class StreamProbe(
         });
     }
 
-    internal async Task ProbeStreamAsync(Video owner, string streamUrl, CancellationToken ct)
+    /// <summary>
+    /// Reads the stream's tracks and runtime into the row. False when the stream could not be
+    /// read: the row then still has what it had before, RemuxDB's details for one.
+    /// </summary>
+    internal async Task<bool> ProbeStreamAsync(Video owner, string streamUrl, CancellationToken ct)
     {
         // Named after the row, not the release: Jellyfin's probe takes subtitle files named like
         // the release, which is how Gelato saves them, into the row's streams at index 0 and
@@ -252,6 +256,7 @@ internal sealed class StreamProbe(
         // download runs in the background once the probe is done.
         SubtitleManagerDecorator.Probing.Value = true;
         var probed = false;
+        var answered = true;
         try
         {
             _log.LogInformation(
@@ -315,6 +320,7 @@ internal sealed class StreamProbe(
         }
         catch (Exception ex)
         {
+            answered = false;
             _log.LogError(ex, "Stream probe failed for {Id}", owner.Id);
         }
         finally
@@ -333,6 +339,7 @@ internal sealed class StreamProbe(
 
         if (probed)
             DownloadSubtitlesLater(owner.Id);
+        return answered;
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
