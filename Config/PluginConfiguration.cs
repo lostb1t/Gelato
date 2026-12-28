@@ -120,6 +120,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool AllowLocalNetworkStreams { get; set; } = true;
 
     /// <summary>
+    /// Base URL of a Stremio streaming server (Stremio's own, or rivulet-engine) as Jellyfin
+    /// reaches it. A torrent stream, with an info hash and no link, plays from it; empty, such
+    /// streams are skipped.
+    /// </summary>
+    public string StreamingServerUrl { get; set; } = "";
+
+    /// <summary>
     /// Submit a stream's probe to RemuxDB when it played a file RemuxDB did not know. Anonymous,
     /// and only for streams whose torrent is known.
     /// </summary>

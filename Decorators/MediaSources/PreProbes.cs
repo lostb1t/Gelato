@@ -104,6 +104,7 @@ internal sealed class PreProbes(
             || item.GetBaseItemKind() is not (BaseItemKind.Movie or BaseItemKind.Episode)
             || !item.IsGelatoPlaybackItem()
             || IsPlaceholder(source)
+            || StreamLinks.IsOnStreamingServer(source.Path)
             || IsUncached(source)
             || _preProbing.ContainsKey(PreProbeKey(source))
             || PreProbeFailedRecently(PreProbeKey(source))
@@ -345,7 +346,11 @@ internal sealed class PreProbes(
         await decorator.Sync.SyncIfDueAsync(item, user.Id).ConfigureAwait(false);
 
         var sources = decorator.GetStaticMediaSources(item, false, user);
-        if (sources.Count > 0 && !IsPlaceholder(sources[0]))
+        if (
+            sources.Count > 0
+            && !IsPlaceholder(sources[0])
+            && !StreamLinks.IsOnStreamingServer(sources[0].Path)
+        )
             await PreProbeAsync(item, sources[0], user).ConfigureAwait(false);
     }
 

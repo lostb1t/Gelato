@@ -313,7 +313,13 @@
                   <input is="emby-checkbox" type="checkbox" id="chkAllowLocalNetworkStreams" />
                   <span>Allow streams from the local network</span>
                 </label>
-                <div class="fieldDescription">Keeps streams whose link points at this server or your local network, such as a MediaFlow or StremThru proxy you host yourself. Off, only the addon's own host may be local.</div>
+                <div class="fieldDescription">Keeps streams whose link points at this server or your local network, such as a MediaFlow or StremThru proxy you host yourself. Off, only the addon's own host and the streaming server may be local.</div>
+              </div>
+
+              <div class="inputContainer">
+                <label class="inputLabel inputLabelUnfocused" for="txtStreamingServerUrl">Streaming server URL:</label>
+                <input type="text" id="txtStreamingServerUrl" class="emby-input" placeholder="http://127.0.0.1:11470" />
+                <div class="fieldDescription">Plays torrent streams, which have no link, from a Stremio streaming server such as <a href="https://github.com/rivulet-kodi/rivulet-engine" target="_blank" class="button-link">rivulet-engine</a>, at the address Jellyfin reaches it on. The server downloads the torrent while it plays and shares it with other peers. Pages don't probe these streams before playback, as that would start the download. Empty, torrent streams are skipped.</div>
               </div>
 
               <div class="inputContainer">

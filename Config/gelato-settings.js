@@ -104,6 +104,7 @@ export default function (view) {
   const chkRefreshVersionsAfterProbe = page.querySelector('#chkRefreshVersionsAfterProbe');
   const chkPlaybackFailover = page.querySelector('#chkPlaybackFailover');
   const chkAllowLocalNetworkStreams = page.querySelector('#chkAllowLocalNetworkStreams');
+  const txtStreamingServerUrl = page.querySelector('#txtStreamingServerUrl');
   const chkRemuxDbEnabled = page.querySelector('#chkRemuxDbEnabled');
   const chkRemuxDbContribute = page.querySelector('#chkRemuxDbContribute');
 
@@ -1041,6 +1042,7 @@ export default function (view) {
       showInjectorMissing();
       if (chkPlaybackFailover) chkPlaybackFailover.checked = cfg.PlaybackFailover ?? false;
       if (chkAllowLocalNetworkStreams) chkAllowLocalNetworkStreams.checked = cfg.AllowLocalNetworkStreams ?? true;
+      if (txtStreamingServerUrl) txtStreamingServerUrl.value = cfg.StreamingServerUrl || '';
       if (chkRemuxDbEnabled) chkRemuxDbEnabled.checked = cfg.RemuxDbEnabled ?? true;
       if (chkRemuxDbContribute) chkRemuxDbContribute.checked = cfg.RemuxDbContribute ?? true;
 
@@ -1090,6 +1092,7 @@ export default function (view) {
       cfg.RefreshVersionsAfterProbe = chkRefreshVersionsAfterProbe.checked;
       cfg.PlaybackFailover = chkPlaybackFailover.checked;
       cfg.AllowLocalNetworkStreams = chkAllowLocalNetworkStreams.checked;
+      cfg.StreamingServerUrl = txtStreamingServerUrl.value.trim();
       cfg.RemuxDbEnabled = chkRemuxDbEnabled.checked;
       cfg.RemuxDbContribute = chkRemuxDbContribute.checked;
 

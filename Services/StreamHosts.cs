@@ -10,7 +10,8 @@ namespace Gelato.Services;
 /// points at the server's own network reaches hosts no client could. Link-local addresses (the
 /// cloud metadata service at 169.254.169.254 among them) are never fetched; loopback and private
 /// ones only with <see cref="PluginConfiguration.AllowLocalNetworkStreams"/> or on the host of a
-/// configured addon, whose own proxy serves its streams.
+/// configured addon, whose own proxy serves its streams, or of the streaming server
+/// (<see cref="PluginConfiguration.StreamingServerUrl"/>).
 /// </summary>
 public static class StreamHosts
 {
@@ -35,7 +36,7 @@ public static class StreamHosts
         }
 
         var cfg = GelatoPlugin.Instance!.Configuration;
-        return local && !cfg.AllowLocalNetworkStreams && !IsAddonHost(cfg, host)
+        return local && !cfg.AllowLocalNetworkStreams && !IsConfiguredHost(cfg, host)
             ? "a local network address, and \"Allow streams from the local network\" is off"
             : null;
     }
@@ -50,9 +51,10 @@ public static class StreamHosts
         if (IPAddress.TryParse(host.Trim('[', ']'), out var literal))
             return Blocked(host, [literal]);
 
-        // Only a link-local address would stop it, and an addon is not served from one.
+        // Only a link-local address would stop it, and neither an addon nor the streaming server is
+        // served from one.
         var cfg = GelatoPlugin.Instance!.Configuration;
-        if (cfg.AllowLocalNetworkStreams && IsAddonHost(cfg, host))
+        if (cfg.AllowLocalNetworkStreams && IsConfiguredHost(cfg, host))
             return null;
 
         // Waited for from outside: on Linux a lookup under way does not look at its token, and one
@@ -124,12 +126,13 @@ public static class StreamHosts
     }
 
     // The global addon and every user's own: an AIOStreams on the LAN serves its proxied streams
-    // from its own host.
-    private static bool IsAddonHost(PluginConfiguration cfg, string host) =>
+    // from its own host. The streaming server is the admin's choice too.
+    private static bool IsConfiguredHost(PluginConfiguration cfg, string host) =>
         cfg.UserConfigs.Select(u => u.Url)
             .Append(cfg.Url)
+            .Append(cfg.StreamingServerUrl)
             .Any(url =>
-                Uri.TryCreate(url, UriKind.Absolute, out var addon)
-                && string.Equals(addon.IdnHost, host, StringComparison.OrdinalIgnoreCase)
+                Uri.TryCreate(url, UriKind.Absolute, out var configured)
+                && string.Equals(configured.IdnHost, host, StringComparison.OrdinalIgnoreCase)
             );
 }
