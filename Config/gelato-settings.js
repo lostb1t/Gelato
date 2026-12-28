@@ -99,7 +99,7 @@ export default function (view) {
   const chkPersonRemoteTitles = page.querySelector('#chkPersonRemoteTitles');
   const chkRecommendedRemoteTitles = page.querySelector('#chkRecommendedRemoteTitles');
   const chkHideUnplayedSearchTitles = page.querySelector('#chkHideUnplayedSearchTitles');
-  const chkSearchLibraryFirst = page.querySelector('#chkSearchLibraryFirst');
+  const chkSearchFilesFirst = page.querySelector('#chkSearchFilesFirst');
   const chkPreProbe = page.querySelector('#chkPreProbe');
   const chkRefreshVersionsAfterProbe = page.querySelector('#chkRefreshVersionsAfterProbe');
   const chkPlaybackFailover = page.querySelector('#chkPlaybackFailover');
@@ -294,8 +294,8 @@ export default function (view) {
     chkRecommendedRemoteTitles.disabled = off;
     page.querySelector('#recommendedRemoteTitlesSetting').classList.toggle('gelatoNested-off', off);
     chkHideUnplayedSearchTitles.disabled = off;
-    chkSearchLibraryFirst.disabled = off;
-    page.querySelector('#searchLibraryFirstSetting').classList.toggle('gelatoNested-off', off);
+    chkSearchFilesFirst.disabled = off;
+    page.querySelector('#searchFilesFirstSetting').classList.toggle('gelatoNested-off', off);
     page.querySelector('#hideUnplayedSearchTitlesSetting').classList.toggle('gelatoNested-off', off);
   }
 
@@ -1033,7 +1033,7 @@ export default function (view) {
       if (chkPersonRemoteTitles) chkPersonRemoteTitles.checked = cfg.PersonRemoteTitles ?? true;
       chkRecommendedRemoteTitles.checked = cfg.RecommendedRemoteTitles ?? true;
       chkHideUnplayedSearchTitles.checked = cfg.HideUnplayedSearchTitles ?? false;
-      chkSearchLibraryFirst.checked = cfg.SearchLibraryFirst ?? false;
+      chkSearchFilesFirst.checked = cfg.SearchFilesFirst ?? false;
       showPersonRemoteTitles();
       if (chkPreProbe) chkPreProbe.checked = cfg.PreProbe ?? true;
       chkRefreshVersionsAfterProbe.checked = cfg.RefreshVersionsAfterProbe ?? true;
@@ -1085,7 +1085,7 @@ export default function (view) {
       cfg.PersonRemoteTitles = chkPersonRemoteTitles.checked;
       cfg.RecommendedRemoteTitles = chkRecommendedRemoteTitles.checked;
       cfg.HideUnplayedSearchTitles = chkHideUnplayedSearchTitles.checked;
-      cfg.SearchLibraryFirst = chkSearchLibraryFirst.checked;
+      cfg.SearchFilesFirst = chkSearchFilesFirst.checked;
       cfg.PreProbe = chkPreProbe.checked;
       cfg.RefreshVersionsAfterProbe = chkRefreshVersionsAfterProbe.checked;
       cfg.PlaybackFailover = chkPlaybackFailover.checked;
