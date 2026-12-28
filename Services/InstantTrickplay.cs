@@ -382,6 +382,10 @@ public sealed class InstantTrickplay(
         return near;
     }
 
+    /// <summary>The index of a source's file, when it was read already.</summary>
+    public PictureIndex? IndexOf(MediaSourceInfo source) =>
+        Guid.TryParse(source.ETag, out var row) && _streams.TryGetValue(row, out var stream) ? stream.Index : null;
+
     /// <summary>
     /// Opens a stream's file before a client asks for a preview: its title's page is open, or it is
     /// about to play.
@@ -541,6 +545,9 @@ public sealed class InstantTrickplay(
         }
 
         private Uri _link = link;
+
+        /// <summary>The index of the stream's own file, not of a lighter version.</summary>
+        public PictureIndex? Index => _own?.Index;
 
         private readonly Lock _lock = new();
         private readonly Dictionary<string, Asker> _askers = [];

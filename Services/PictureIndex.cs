@@ -37,6 +37,25 @@ public abstract class PictureIndex
             ? await Mp4Index.ReadFileAsync(head, read).ConfigureAwait(false)
             : await MatroskaIndex.ReadFileAsync(head, read).ConfigureAwait(false);
 
+    /// <summary>
+    /// Whether the film can be cut into pieces of that length where it has full pictures, each no
+    /// more than two pieces late.
+    /// </summary>
+    public bool Allows(int seconds)
+    {
+        var pieces = 1;
+        foreach (var picture in Pictures)
+        {
+            // As ffmpeg cuts: at the first one from there on, one piece at a time.
+            if (picture.Second < pieces * seconds)
+                continue;
+            if (picture.Second > (pieces + 2) * seconds)
+                return false;
+            pieces++;
+        }
+        return pieces > 1;
+    }
+
     /// <summary>The full picture closest to a second.</summary>
     public Picture Closest(double second)
     {
