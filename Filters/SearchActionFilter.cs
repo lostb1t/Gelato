@@ -359,7 +359,10 @@ public class SearchActionFilter(
         query.Limit = limit;
     }
 
-    /// <summary>Of these items, the titles Gelato serves. Asked of the database, none loaded.</summary>
+    /// <summary>
+    /// Of these items, the titles that are streamed: Gelato's and other plugins' channel items.
+    /// Asked of the database, none loaded.
+    /// </summary>
     private async Task<HashSet<Guid>> StreamTitlesAsync(List<Guid> ids, CancellationToken ct)
     {
         var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
@@ -368,7 +371,11 @@ public class SearchActionFilter(
             var found = await db
                 .BaseItems.AsNoTracking()
                 .Where(b =>
-                    ids.Contains(b.Id) && b.Path != null && b.Path.StartsWith("gelato://")
+                    ids.Contains(b.Id)
+                    && (
+                        (b.Path != null && b.Path.StartsWith("gelato://"))
+                        || (b.ChannelId != null && b.ChannelId != Guid.Empty)
+                    )
                 )
                 .Select(b => b.Id)
                 .ToListAsync(ct)
@@ -1095,6 +1102,7 @@ public class SearchActionFilter(
         return libraryItems
             .Where(item =>
                 item.GetBaseItemKind() == kind
+                && !item.IsChannelItem()
                 && !(item is Video video && video.IsStremioNonPrimary())
                 && candidate.ProviderIds.Any(id =>
                     string.Equals(

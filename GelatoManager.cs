@@ -1227,6 +1227,8 @@ public sealed class GelatoManager(
                 return x switch
                 {
                     null => false,
+                    // Another plugin's channel item has the title's ids, and is no copy of it.
+                    _ when x.IsChannelItem() => false,
                     _ when copyInto is not null && !x.HasStremioId() && !SharesLibrary(copyInto, x) =>
                         false,
                     Video v => !v.IsStremioNonPrimary(),
