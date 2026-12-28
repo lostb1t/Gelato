@@ -74,6 +74,9 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<CatalogService>();
         services.AddSingleton<CatalogImportService>();
         services.AddSingleton<LibraryFolderService>();
+        services.AddSingleton<StreamSyncLog>();
+        services.AddSingleton<HealthService>();
+        services.AddSingleton<HealthReport>();
         services.AddSingleton<PalcoCacheService>();
         services.AddSingleton<SegmentLookups>();
         services.AddSingleton<IHostedService, GelatoJavaScriptRegistrationService>();

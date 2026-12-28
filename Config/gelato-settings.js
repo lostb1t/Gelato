@@ -3,6 +3,7 @@
 
 import { pluginId, errorText, checkAddon, renderAddonCard, drawLogos, applyThemeAccent } from './configurationpage?name=gelato-common.js';
 import { openSetup, setupOfferedThisTab } from './configurationpage?name=gelato-setup.js';
+import { createStatus } from './configurationpage?name=gelato-status.js';
 
 export default function (view) {
   const guidRegex = /^[0-9a-f]{32}$/i;
@@ -65,6 +66,8 @@ export default function (view) {
       renderCatalogs();
       if (allCatalogs.length === 0) loadCatalogs();
     }
+    // Checked anew on every opening of the tab, and only then.
+    if (tab.dataset.tab === 'status') status.load();
   }
 
   tabs.forEach(tab => tab.addEventListener('click', () => openTab(tab.dataset.tab)));
@@ -472,9 +475,12 @@ export default function (view) {
 
   // A folder no Jellyfin library holds: Gelato has nowhere to put the items. Said under the
   // select; in the catalog table, where there is no room, as the tooltip.
-  const NO_LIBRARY_WARNING = 'This folder isn\'t in a Jellyfin library yet, so these titles don\'t show up anywhere. ' +
-    'Add a library with this folder in Dashboard > Libraries, or pick one of your libraries and save: ' +
-    'Gelato adds a folder of its own to it.';
+  const NO_LIBRARY = {
+    see: 'This folder isn\'t in a Jellyfin library yet, so these titles don\'t show up anywhere.',
+    fix: 'Add a library with this folder in Dashboard > Libraries, or pick one of your libraries and save: ' +
+      'Gelato adds a folder of its own to it.',
+  };
+  const NO_LIBRARY_WARNING = NO_LIBRARY.see + ' ' + NO_LIBRARY.fix;
 
   function showLibraryWarning(select) {
     // A folder inside a library's folder is in that library: nothing to add.
@@ -1391,6 +1397,17 @@ export default function (view) {
     },
   };
   const startSetup = () => openSetup(setupContext);
+
+  const status = createStatus({
+    page,
+    openTab,
+    noLibrary: NO_LIBRARY,
+    copyText,
+    askConfirm,
+    isDirty: () => saveBar.classList.contains('dirty'),
+    reload: setupContext.saved,
+    openDialog,
+  });
 
   view.addEventListener('viewshow', init);
 }

@@ -40,7 +40,8 @@ public sealed class GelatoManager(
     RemuxDbService remuxDb,
     ItemIdLookup idLookup,
     GelatoCache cache,
-    IBaseItemManager baseItemManager
+    IBaseItemManager baseItemManager,
+    StreamSyncLog syncLog
 )
 {
     public const string StreamTag = "gelato-stream";
@@ -1674,13 +1675,19 @@ public sealed class GelatoManager(
     /// sorting. We make sure to keep a one stable version based on primaryversionid
     /// </summary>
     /// <returns></returns>
-    public async Task<int> SyncStreams(BaseItem item, Guid userId, CancellationToken ct)
+    public async Task<int> SyncStreams(
+        BaseItem item,
+        Guid userId,
+        CancellationToken ct,
+        bool waitedFor = false
+    )
     {
         var count = 0;
         await RunExclusiveAsync(
                 item.Id,
                 async token =>
-                    count = await SyncStreamsCore(item, userId, token).ConfigureAwait(false),
+                    count = await SyncStreamsCore(item, userId, waitedFor, token)
+                            .ConfigureAwait(false),
                 ct
             )
             .ConfigureAwait(false);
@@ -1756,7 +1763,12 @@ public sealed class GelatoManager(
         );
     }
 
-    private async Task<int> SyncStreamsCore(BaseItem item, Guid userId, CancellationToken ct)
+    private async Task<int> SyncStreamsCore(
+        BaseItem item,
+        Guid userId,
+        bool waitedFor,
+        CancellationToken ct
+    )
     {
         _log.LogDebug($"SyncStreams for {item.Id}");
         var stopwatch = Stopwatch.StartNew();
@@ -1829,20 +1841,23 @@ public sealed class GelatoManager(
         var addonDone = stopwatch.Elapsed;
 
         // Filter valid streams
+        var torrents = 0;
         var acceptable = streams
             .Select(s =>
             {
                 s.UseStreamingServer(GelatoPlugin.Instance!.Configuration.StreamingServerUrl);
 
-                if (!s.IsValid())
+                // First: a torrent without a link is no invalid stream.
+                if (s.IsTorrent() && !s.OnStreamingServer)
                 {
-                    _log.LogWarning("Invalid stream, skipping {StreamName}", s.Name);
+                    torrents++;
+                    _log.LogDebug($"P2P stream, skipping {s.Name}");
                     return null;
                 }
 
-                if (s.IsTorrent() && !s.OnStreamingServer)
+                if (!s.IsValid())
                 {
-                    _log.LogDebug($"P2P stream, skipping {s.Name}");
+                    _log.LogWarning("Invalid stream, skipping {StreamName}", s.Name);
                     return null;
                 }
 
@@ -2203,6 +2218,19 @@ public sealed class GelatoManager(
             Seconds(rowsDone - hostsDone),
             Seconds(remuxDbDone - rowsDone),
             Seconds(stopwatch.Elapsed - remuxDbDone)
+        );
+        syncLog.Add(
+            new StreamSync(
+                video.Id,
+                waitedFor,
+                acceptable.Count,
+                torrents,
+                addonDone,
+                hostsDone - addonDone,
+                rowsDone - hostsDone,
+                remuxDbDone - rowsDone,
+                stopwatch.Elapsed - remuxDbDone
+            )
         );
 
         return acceptable.Count;

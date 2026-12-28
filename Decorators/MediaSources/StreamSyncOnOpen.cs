@@ -149,7 +149,7 @@ internal sealed class StreamSyncOnOpen(
                         });
                     }
 
-                    await SyncOrRememberFailureAsync(item, userId, cacheKey, ct)
+                    await SyncOrRememberFailureAsync(item, userId, cacheKey, true, ct)
                         .ConfigureAwait(false);
                 }
             )
@@ -168,6 +168,7 @@ internal sealed class StreamSyncOnOpen(
         BaseItem item,
         Guid userId,
         string cacheKey,
+        bool waitedFor,
         CancellationToken ct
     )
     {
@@ -175,7 +176,9 @@ internal sealed class StreamSyncOnOpen(
         var generation = manager.CacheGeneration;
         try
         {
-            var count = await manager.SyncStreams(item, userId, ct).ConfigureAwait(false);
+            var count = await manager
+                .SyncStreams(item, userId, ct, waitedFor)
+                .ConfigureAwait(false);
             if (count > 0)
             {
                 manager.SetStreamSync(cacheKey, generation);
@@ -214,7 +217,7 @@ internal sealed class StreamSyncOnOpen(
             await _lock
                 .RunSingleFlightAsync(
                     item.Id,
-                    ct => SyncOrRememberFailureAsync(item, userId, syncKey, ct)
+                    ct => SyncOrRememberFailureAsync(item, userId, syncKey, false, ct)
                 )
                 .ConfigureAwait(false);
         }
