@@ -9,6 +9,14 @@
     "owner": "lstb1t",
     "versions": [
       {
+        "changelog": "## [0.26.32.0] - 2026-12-28\n\n### 🚀 Features\n\n- List your files first in search, as an option (#410)\n- Play torrent streams through a streaming server (#418)\n- Leave libraries out of extending your own series (#420)\n- Show and fix setup problems on the settings page (#424)\n\n### 🐛 Bug Fixes\n\n- List episodes without a tvdb air time all day (#416)\n- Don't take another plugin's channel items for library copies (#417)\n- Keep collections you made with one movie listed (#421)\n- List every title once when paging a search (#422)\n- Keep every episode of a watched file played (#423)\n",
+        "checksum": "0642639477411bcb921fbd364dfe84e7",
+        "sourceUrl": "https://github.com/lostb1t/Gelato/releases/download/v0.26.32.0/gelato_0.26.32.0.zip",
+        "targetAbi": "12.1.0.0",
+        "timestamp": "2026-12-28T19:52:36Z",
+        "version": "0.26.32.0"
+      },
+      {
         "changelog": "## [0.26.31.2] - 2026-12-28\n\n### 🐛 Bug Fixes\n\n- Sync release dates in bounded id batches (#397)\n- Search with an api key and no user (#399)\n- Do not stream episodes a double file holds (#400)\n- Say so when a title has no stream to play (#401)\n- List episodes all day on their release day (#402)\n- Follow a release time corrected within the day (#403)\n- Open episodes faster with slow DNS or a big library (#404)\n- Keep the tmdb id a title was opened by (#405)\n- Keep versions probed while their folder moves (#406)\n- Import enabled catalogs once a day (#407)\n- Start with little memory when movies have many versions (#408)\n- Keep versions synced while their folder moves (#409)\n- Keep library views small when movies have many versions (#411)\n- Resume double-episode files at the right spot (#412)\n- No resume point past an episode's end (#413)\n- Keep at most 100 versions of a movie or episode (#414)\n- Keep a version's details when its link serves a clip (#415)\n",
         "checksum": "12be469aa4ec2d79fdff08e47f7a4c24",
         "sourceUrl": "https://github.com/lostb1t/Gelato/releases/download/v0.26.31.2/gelato_0.26.31.2.zip",
@@ -239,14 +247,6 @@
         "targetAbi": "10.11.6.0",
         "timestamp": "2026-08-29T06:21:40Z",
         "version": "0.26.16.0"
-      },
-      {
-        "changelog": "## [0.26.15.1] - 2026-05-18\n\n### 🐛 Bug Fixes\n\n- Prevent duplicate series from OnProviderManagerRefreshStarted\n",
-        "checksum": "94579ce8ad1bee89baff70a7f0fe8a47",
-        "sourceUrl": "https://github.com/lostb1t/Gelato/releases/download/v0.26.15.1/gelato_0.26.15.1.zip",
-        "targetAbi": "10.11.6.0",
-        "timestamp": "2026-05-18T07:34:53Z",
-        "version": "0.26.15.1"
       }
     ]
   }
