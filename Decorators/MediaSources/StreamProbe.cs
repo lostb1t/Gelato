@@ -185,7 +185,9 @@ internal sealed class StreamProbe(
                 }
 
                 var libraryOptions = _libraryManager.GetLibraryOptions(row);
-                var before = remuxDb.GetStreams(rowId);
+                if (remuxDb.GetRemuxDbDetails(row) is not { } before)
+                    return;
+
                 await ProbeStreamAsync(row, row.Path, CancellationToken.None)
                     .ConfigureAwait(false);
 
@@ -193,14 +195,24 @@ internal sealed class StreamProbe(
                         row,
                         () =>
                         {
+                            if (remuxDb.FoundClip(row))
+                            {
+                                remuxDb.RestoreOverClip(row, before);
+                                return true;
+                            }
+
                             if (!remuxDb.OnProbed(row, libraryOptions))
                             {
                                 // A dead link: keep RemuxDB's, and try again on the next playback.
-                                remuxDb.RestoreStreams(rowId, before);
+                                remuxDb.Restore(row, before);
                                 return false;
                             }
 
-                            remuxDb.CompareWithProbe(rowId, before, remuxDb.GetStreams(rowId));
+                            remuxDb.CompareWithProbe(
+                                rowId,
+                                before.Streams,
+                                remuxDb.GetStreams(rowId)
+                            );
                             return true;
                         },
                         CancellationToken.None
