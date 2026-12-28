@@ -1,5 +1,6 @@
 using System.Reflection;
 using Gelato.Decorators;
+using Gelato.Filters;
 using Gelato.Services;
 using MediaBrowser.Controller.Collections;
 using MediaBrowser.Controller.Entities;
@@ -7,6 +8,8 @@ using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Persistence;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -49,6 +52,29 @@ try { await failingDecorator.CreateCollectionAsync(new CollectionCreationOptions
 catch (InvalidOperationException) { }
 if (!PrivateSearchTitles.IsPrivate(scanTitle) || !PendingSearchTitles.IsPending(scanTitle)) throw new Exception("Failed collection creation must preserve tags");
 Console.WriteLine("PASS: failed creation preserves tags");
+
+// A refresh action that re-saves the item from providers (which carry no Gelato marks) must not
+// publish a private title: the filter restores the marks it captured before the action ran.
+{
+    var refreshTitle = new Movie { Id = Guid.NewGuid(), Tags = [PrivateSearchTitles.Tag, PrivateSearchTitles.OwnerTag(Guid.NewGuid())] };
+    var refreshLibrary = Stub<ILibraryManager>.Create((method, args) =>
+        method.Name == "GetItemById" && (Guid)args![0]! == refreshTitle.Id ? refreshTitle : null);
+    var refreshPersistence = Stub<IItemPersistenceService>.Create((_, _) => null);
+    var refreshFilter = new PendingTagFilter(refreshLibrary, refreshPersistence);
+    var refreshDescriptor = new ControllerActionDescriptor { ActionName = "RefreshItem" };
+    var refreshCtx = new ActionExecutingContext(
+        new ActionContext(new DefaultHttpContext(), new Microsoft.AspNetCore.Routing.RouteData(), refreshDescriptor, new Microsoft.AspNetCore.Mvc.ModelBinding.ModelStateDictionary()),
+        new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(),
+        new Dictionary<string, object?> { ["itemId"] = refreshTitle.Id },
+        refreshDescriptor);
+    refreshCtx.RouteData.Values["itemId"] = refreshTitle.Id;
+    // Simulate the provider refresh wiping tags, as Jellyfin's refresh does.
+    await refreshFilter.OnActionExecutionAsync(refreshCtx, () => { refreshTitle.Tags = []; return Task.FromResult(new ActionExecutedContext(refreshCtx, new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(), null)); });
+    if (!PrivateSearchTitles.IsPrivate(refreshTitle)) throw new Exception("RefreshItem must restore Gelato's private marks");
+    Console.WriteLine("PASS: refresh restores private marks");
+}
+
+Console.WriteLine("ALL PASS");
 
 public class Stub<T> : DispatchProxy where T : class
 {
