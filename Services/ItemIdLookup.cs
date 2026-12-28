@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Gelato.Decorators;
 using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Extensions;
@@ -350,15 +351,24 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
     /// </summary>
     /// <remarks>
     /// Such a collection is named after its movies' TMDB collection: one whose name a movie in it
-    /// carries as <c>TmdbCollectionName</c>. A collection a user or a catalog made has a name of
-    /// its own.
+    /// carries as <c>TmdbCollectionName</c>. A user can give theirs that name too: it carries
+    /// <see cref="CollectionManagerDecorator.UserMadeProviderId"/>. One made before Gelato set that
+    /// is told by its lock, which Jellyfin Web sets on a new collection unless asked to look for
+    /// metadata, and which Jellyfin's own never have. A catalog's is locked as well.
     /// </remarks>
     public IReadOnlyList<(Guid Id, Guid[] Movies)> AutomaticCollections()
     {
         using var db = dbFactory.CreateDbContext();
         var links = db
             .LinkedChildren.AsNoTracking()
-            .Where(l => l.ChildType == LinkedChildType.Manual && l.Parent!.Type == BoxSetType)
+            .Where(l =>
+                l.ChildType == LinkedChildType.Manual
+                && l.Parent!.Type == BoxSetType
+                && !l.Parent.IsLocked
+                && !l.Parent.Provider!.Any(p =>
+                    p.ProviderId == CollectionManagerDecorator.UserMadeProviderId
+                )
+            )
             .Select(l => new
             {
                 l.ParentId,

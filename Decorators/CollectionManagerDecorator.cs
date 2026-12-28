@@ -22,6 +22,12 @@ public sealed class CollectionManagerDecorator(
     ILogger<CollectionManagerDecorator> log
 ) : ICollectionManager
 {
+    /// <summary>
+    /// The provider id that marks a collection a user made. Jellyfin keeps nothing that tells it
+    /// from one its CollectionPostScanTask made, and a provider id stays through a refresh.
+    /// </summary>
+    public const string UserMadeProviderId = "GelatoUserMade";
+
     public event EventHandler<CollectionCreatedEventArgs>? CollectionCreated
     {
         add => inner.CollectionCreated += value;
@@ -51,6 +57,9 @@ public sealed class CollectionManagerDecorator(
             .Distinct()
             .ToList();
         ReleasePending(options.ItemIdList);
+        if (IsUserRequest())
+            options.ProviderIds[UserMadeProviderId] = "1";
+
         return inner.CreateCollectionAsync(options);
     }
 
@@ -59,12 +68,7 @@ public sealed class CollectionManagerDecorator(
     // collection to its collection on each library scan, which listed titles nobody played.
     private void ReleasePending(IEnumerable<string> ids)
     {
-        if (
-            !http.ReadRequest(
-                ctx => ctx.GetActionName() is "CreateCollection" or "AddToCollection",
-                false
-            )
-        )
+        if (!IsUserRequest())
             return;
 
         foreach (var id in ids)
@@ -73,6 +77,12 @@ public sealed class CollectionManagerDecorator(
                 pendingTitles.Release(libraryManager.GetItemById(guid));
         }
     }
+
+    private bool IsUserRequest() =>
+        http.ReadRequest(
+            ctx => ctx.GetActionName() is "CreateCollection" or "AddToCollection",
+            false
+        );
 
     public async Task AddToCollectionAsync(Guid collectionId, IEnumerable<Guid> itemIds)
     {

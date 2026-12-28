@@ -420,7 +420,7 @@ public sealed class GelatoItemRepository(
     /// counting every movie in the database, so also an unreleased one or one opened from search
     /// that Gelato keeps out of listings, and it never deletes one or takes a movie out of it.
     /// That listed collections of one movie (or none). Collections a user or a catalog made are
-    /// left alone.
+    /// left alone, whatever their name.
     /// </remarks>
     public IReadOnlySet<Guid> GetThinCollectionIds()
     {
