@@ -1,7 +1,9 @@
 using Gelato.Config;
+using Gelato.Decorators;
 using Gelato.Services;
 using Jellyfin.Database.Implementations.Entities;
 using MediaBrowser.Controller.Dto;
+using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
@@ -28,6 +30,7 @@ namespace Gelato.Filters;
 /// </remarks>
 public sealed class SimilarActionFilter(
     IUserManager userManager,
+    IItemRepository itemRepository,
     ILibraryManager libraryManager,
     GelatoManager manager,
     RemoteTitles remoteTitles,
@@ -154,6 +157,9 @@ public sealed class SimilarActionFilter(
             .UsableAsync(list.Metas, cfg, user, folder, stremio, 2 * limit, ct)
             .ConfigureAwait(false);
         var hidden = remoteTitles.HiddenIds(cfg);
+        if (PrivateSearchTitles.IsEnabled() && userId != Guid.Empty
+            && itemRepository is GelatoItemRepository repository)
+            hidden.UnionWith(repository.GetPrivateIdsForUser(userId));
         hidden.Add(item.Id);
 
         return RemoteTitles.Lead(

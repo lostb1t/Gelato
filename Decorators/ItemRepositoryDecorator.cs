@@ -172,6 +172,12 @@ public sealed class GelatoItemRepository(
             filter.ExcludeItemIds = [.. filter.ExcludeItemIds, .. hidden];
     }
 
+    /// <summary>The private title ids the given user may not see.</summary>
+    public IReadOnlySet<Guid> GetPrivateIdsForUser(Guid userId) =>
+        !PrivateSearchTitles.IsEnabled() || userId == Guid.Empty
+            ? new HashSet<Guid>()
+            : GetPrivateFor(userId);
+
     /// <summary>
     /// The private titles (and their seasons and episodes) the user of the current request may not
     /// see in listings. Empty while the setting is off, for a search, for a request without a

@@ -1,6 +1,8 @@
 using Gelato.Config;
+using Gelato.Decorators;
 using Gelato.Services;
 using MediaBrowser.Controller.Dto;
+using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
@@ -27,6 +29,7 @@ namespace Gelato.Filters;
 /// </remarks>
 public sealed class SuggestionsActionFilter(
     IUserManager userManager,
+    IItemRepository itemRepository,
     ILibraryManager libraryManager,
     GelatoManager manager,
     RemoteTitles remoteTitles,
@@ -141,6 +144,9 @@ public sealed class SuggestionsActionFilter(
             return false;
 
         var hidden = remoteTitles.HiddenIds(cfg);
+        if (PrivateSearchTitles.IsEnabled() && userId != Guid.Empty
+            && itemRepository is GelatoItemRepository repository)
+            hidden.UnionWith(repository.GetPrivateIdsForUser(userId));
         var standInLimit = folder is null ? 0 : limit / 2;
 
         var leads = new List<(Row Row, List<object> Lead)>();
