@@ -2715,6 +2715,31 @@ public sealed class GelatoManager(
         series.IsFileProtocol || string.IsNullOrEmpty(series.Path);
 
     /// <summary>
+    /// Whether a local series is to get the seasons and episodes it has no file for:
+    /// <see cref="PluginConfiguration.ExtendLocalSeriesTrees"/> is on, and the series is in none of
+    /// the libraries that setting leaves alone.
+    /// </summary>
+    /// <remarks>
+    /// One folder of a library is enough to know it by, so it stays left alone when it gets another
+    /// folder or loses one. A folder can be in two libraries, and the series is one item in both:
+    /// one that leaves it alone is enough, or that library would list the added episodes after all.
+    /// </remarks>
+    public bool ExtendsLocalTree(PluginConfiguration cfg, Series series)
+    {
+        if (!cfg.ExtendLocalSeriesTrees)
+            return false;
+
+        if (cfg.ExtendLocalSeriesTreesExcept.Count == 0)
+            return true;
+
+        return !libraryManager
+            .GetCollectionFolders(series)
+            .OfType<ICollectionFolder>()
+            .SelectMany(l => l.PhysicalLocations)
+            .Any(l => cfg.ExtendLocalSeriesTreesExcept.Any(p => SamePath(p, l)));
+    }
+
+    /// <summary>
     /// Whether the series still carries the tree it was extended with: the mark the sync task
     /// leaves, and at least one of the seasons Gelato added.
     /// </summary>
@@ -3663,6 +3688,7 @@ public sealed class GelatoManager(
                     !s.HasStremioId()
                     && !s.IsChannelItem()
                     && GelatoStremioProvider.HasMetaId(s.ProviderIds)
+                    && ExtendsLocalTree(cfg, s)
                 )
                 .ToList()
             : [];
@@ -3730,10 +3756,8 @@ public sealed class GelatoManager(
             await SyncLocalSeriesTreesAsync(cfg, stremio, cancellationToken, progress, i, total)
                 .ConfigureAwait(false);
         }
-        else
-        {
-            CleanVirtualTreeItems(cancellationToken);
-        }
+
+        CleanVirtualTreeItems(cfg, cancellationToken);
     }
 
     /// <summary>
@@ -3851,6 +3875,7 @@ public sealed class GelatoManager(
                 && !s.IsChannelItem()
                 && s.Status != SeriesStatus.Continuing // continuing handled in pass 2
                 && GelatoStremioProvider.HasMetaId(s.ProviderIds)
+                && ExtendsLocalTree(cfg, s)
             )
             .ToList();
 
@@ -4084,8 +4109,15 @@ public sealed class GelatoManager(
         libraryManager.RegisterItem(series);
     }
 
-    private void CleanVirtualTreeItems(CancellationToken ct)
+    /// <summary>
+    /// Takes the added seasons and episodes off the local series that are not to have them: all of
+    /// them with the setting off, those in the libraries it leaves alone with it on.
+    /// </summary>
+    private void CleanVirtualTreeItems(PluginConfiguration cfg, CancellationToken ct)
     {
+        if (cfg.ExtendLocalSeriesTrees && cfg.ExtendLocalSeriesTreesExcept.Count == 0)
+            return;
+
         // CleanVirtualTreeItem has nothing to do for any other series.
         var localSeries = libraryManager
             .LoadByIds(
@@ -4096,7 +4128,9 @@ public sealed class GelatoManager(
                 ]
             )
             .OfType<Series>()
-            .Where(s => string.IsNullOrEmpty(s.GetProviderId("Stremio")))
+            .Where(s =>
+                string.IsNullOrEmpty(s.GetProviderId("Stremio")) && !ExtendsLocalTree(cfg, s)
+            )
             .ToList();
 
         foreach (var series in localSeries)

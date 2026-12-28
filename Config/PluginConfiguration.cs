@@ -22,6 +22,14 @@ public class PluginConfiguration : BasePluginConfiguration
     public string Url { get; set; } = "";
     public bool EnableMixed { get; set; } = false;
     public bool ExtendLocalSeriesTrees { get; set; } = false;
+
+    /// <summary>
+    /// The folders of the libraries <see cref="ExtendLocalSeriesTrees"/> leaves alone: their series
+    /// list what is on disk and nothing else. Folders, because Jellyfin gives a renamed library a
+    /// new id. The exceptions rather than the picked libraries, so an install from before this
+    /// setting, and a library added later, are extended as before.
+    /// </summary>
+    public List<string> ExtendLocalSeriesTreesExcept { get; set; } = [];
     public bool FilterUnreleased { get; set; } = false;
     public int FilterUnreleasedBufferDays { get; set; } = 0;
     public bool DisableSourceCount { get; set; } = true;
@@ -288,6 +296,7 @@ public class UserConfig
             CatalogMaxItems = baseConfig.CatalogMaxItems,
             EnableMixed = baseConfig.EnableMixed,
             ExtendLocalSeriesTrees = baseConfig.ExtendLocalSeriesTrees,
+            ExtendLocalSeriesTreesExcept = baseConfig.ExtendLocalSeriesTreesExcept,
             SearchFilesFirst = baseConfig.SearchFilesFirst,
             FilterUnreleased = baseConfig.FilterUnreleased,
             FilterUnreleasedBufferDays = baseConfig.FilterUnreleasedBufferDays,

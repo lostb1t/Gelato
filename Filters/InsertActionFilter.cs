@@ -197,7 +197,7 @@ public class InsertActionFilter(
     {
         var cfg = GelatoPlugin.Instance!.GetConfig(userId);
 
-        if (cfg.ExtendLocalSeriesTrees)
+        if (manager.ExtendsLocalTree(cfg, series))
         {
             if (manager.HasExtendedTree(series))
             {
@@ -229,7 +229,8 @@ public class InsertActionFilter(
         }
         else
         {
-            // Setting disabled — clean any virtual items that may exist for this series
+            // Setting disabled, or not for this library — clean any virtual items that may exist
+            // for this series
             manager.CleanVirtualTreeItem(series, ct);
         }
     }
