@@ -30,6 +30,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool CreateCollections { get; set; } = false;
     public int MaxCollectionItems { get; set; } = 100;
     public bool DisableSearch { get; set; } = false;
+
+    /// <summary>
+    /// A search lists what the library holds as files before everything Gelato streams, instead
+    /// of the addon's order.
+    /// </summary>
+    public bool SearchFilesFirst { get; set; } = false;
+
     /// <summary>
     /// The library-only switch in Jellyfin Web's search bar (Frontend/js/local-search-toggle.js).
     /// Named for when it was the only injected script.
@@ -274,6 +281,7 @@ public class UserConfig
             CatalogMaxItems = baseConfig.CatalogMaxItems,
             EnableMixed = baseConfig.EnableMixed,
             ExtendLocalSeriesTrees = baseConfig.ExtendLocalSeriesTrees,
+            SearchFilesFirst = baseConfig.SearchFilesFirst,
             FilterUnreleased = baseConfig.FilterUnreleased,
             FilterUnreleasedBufferDays = baseConfig.FilterUnreleasedBufferDays,
             HideUnplayedSearchTitles = baseConfig.HideUnplayedSearchTitles,

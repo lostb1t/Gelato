@@ -106,7 +106,7 @@ public sealed class GelatoSeriesProvider : IRemoteMetadataProvider<Series, Serie
 
         var isLocal = !series.HasStremioId();
 
-        if (isLocal && !cfg.ExtendLocalSeriesTrees)
+        if (series.IsChannelItem() || (isLocal && !cfg.ExtendLocalSeriesTrees))
             return;
 
         // Guard against race condition: RefreshStarted fires inside RefreshMetadata (GelatoManager.cs:692)
