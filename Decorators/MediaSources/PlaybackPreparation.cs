@@ -345,9 +345,14 @@ internal sealed class PlaybackPreparation(
                 || (fromRemuxDb && RemuxDbMapper.LacksPlaybackInfo(selected.MediaStreams))
             )
             && !(
-                uncached
+                !preProbe
                 && !_http.ReadRequest(ctx => ctx.IsPlaybackInfoAction(), false)
-                && decorator.Probe.ProbedUncachedRecently(owner.Id)
+                && (
+                    uncached
+                        ? decorator.Probe.ProbedUncachedRecently(owner.Id)
+                        // Nor is the probe of a cached stream that answered with a clip.
+                        : VersionOrder.ServedClipLately(owner)
+                )
             );
 
         // A pre-probe that starts while this playback probes sees it and stays out.
@@ -356,7 +361,7 @@ internal sealed class PlaybackPreparation(
         if (needsProbe)
         {
             var libraryOptions = _libraryManager.GetLibraryOptions(owner);
-            var remuxDbStreams = fromRemuxDb ? remuxDb.GetStreams(owner.Id) : null;
+            var remuxDbDetails = remuxDb.GetRemuxDbDetails(owner);
 
             var segmentTask = segmentLookups.IsDue(owner, libraryOptions)
                 ? decorator.Segments.RunSegmentProvidersAsync(owner, libraryOptions, ct)
@@ -370,9 +375,20 @@ internal sealed class PlaybackPreparation(
             // row is neither listed as a clip nor kept with the clip's details once the file is
             // there. The tracks Jellyfin's probe wrote serve this playback; the next sync drops
             // them (RemuxDbService.ApplyCached).
+            // A cached link that answered with the clip where RemuxDB knows the file: the answer to
+            // this request goes by the clip, and the row gets RemuxDB's details back below.
+            var keepsDetails =
+                !uncached
+                && remuxDbDetails is not null
+                && owner is Video probedVideo
+                && remuxDb.FoundClip(probedVideo);
             if (uncached)
             {
                 decorator.Probe.MarkProbedUncached(owner.Id);
+            }
+            else if (keepsDetails)
+            {
+                RemuxDbService.MarkServedClip((Video)owner);
             }
             else
             {
@@ -384,11 +400,11 @@ internal sealed class PlaybackPreparation(
                             owner is Video probedRow
                             && probedRow.IsStreamRow()
                             && !remuxDb.OnProbed(probedRow, libraryOptions)
-                            && remuxDbStreams is not null
+                            && remuxDbDetails is not null
                         )
                         {
                             // A dead link: keep RemuxDB's, and try again on the next playback.
-                            remuxDb.RestoreStreams(owner.Id, remuxDbStreams);
+                            remuxDb.Restore(probedRow, remuxDbDetails);
                         }
 
                         return true;
@@ -399,10 +415,25 @@ internal sealed class PlaybackPreparation(
             }
 
             // The probe saved the file's chapters, which the lookup before it could not see.
-            if (SegmentLookups.UsesChapters(owner))
+            if (!keepsDetails && SegmentLookups.UsesChapters(owner))
                 await decorator.Segments.RunSegmentsAsync(owner, ct).ConfigureAwait(false);
 
             var refreshed = decorator.GetStaticMediaSources(item, enablePathSubstitution, user);
+            if (keepsDetails)
+            {
+                // Not on the request's token: the row would be left with the clip's tracks.
+                await decorator.Probe.SaveProbedAsync(
+                    owner,
+                    () =>
+                    {
+                        remuxDb.RestoreOverClip((Video)owner, remuxDbDetails!);
+                        return true;
+                    },
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+            }
+
             selected = Select(refreshed);
             sources = refreshed;
 

@@ -171,12 +171,31 @@ internal sealed class VersionOrder(
     /// video a debrid service serves for a file it does not have (8 or 30 s; 17 of 117 probed
     /// movie rows on a production library). Such a row is listed after the others, so it is
     /// neither the default nor what playback moves on to before them. Its name stays as the addon
-    /// sent it, and it is not hidden: the title may have nothing else.
+    /// sent it, and it is not hidden: the title may have nothing else. A row that kept RemuxDB's
+    /// details over the clip's is one for a day (<see cref="ServedClipLately"/>).
     /// </summary>
     internal static bool IsShortClip(BaseItem row, BaseItem? primary) =>
+        HasClipDetails(row, primary) || ServedClipLately(row);
+
+    /// <summary>Whether the details stored on the row are such a clip's.</summary>
+    internal static bool HasClipDetails(BaseItem row, BaseItem? primary) =>
+        RunsLikeClip(row, primary)
+        && row.GelatoData<string>("mediaInfo") == RemuxDbService.SourceProbe;
+
+    /// <summary>Whether the row runs as such a clip does, as it does right after a probe of one.</summary>
+    internal static bool RunsLikeClip(BaseItem row, BaseItem? primary) =>
         primary?.RunTimeTicks > ShortClipTitle.Ticks
         && row.RunTimeTicks is long ticks
         && ticks > 0
-        && ticks < ShortClip.Ticks
-        && row.GelatoData<string>("mediaInfo") == RemuxDbService.SourceProbe;
+        && ticks < ShortClip.Ticks;
+
+    private static readonly TimeSpan ServedClipFor = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// Whether a probe of the last day found such a clip where RemuxDB knows the file, whose
+    /// details the row kept. After that the stream gets another chance in the addon's order.
+    /// </summary>
+    internal static bool ServedClipLately(BaseItem row) =>
+        row.GelatoData<DateTime?>(RemuxDbService.ServedClipKey) is { } at
+        && DateTime.UtcNow - at < ServedClipFor;
 }
