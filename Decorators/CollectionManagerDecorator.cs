@@ -17,6 +17,7 @@ public sealed class CollectionManagerDecorator(
     IProviderManager providerManager,
     IDirectoryService directoryService,
     PendingSearchTitles pendingTitles,
+    PrivateSearchTitles privateTitles,
     GelatoItemRepository itemRepository,
     IHttpContextAccessor http,
     ILogger<CollectionManagerDecorator> log
@@ -40,7 +41,7 @@ public sealed class CollectionManagerDecorator(
     /// A new collection made from a version's page holds the movie/episode, like an existing one
     /// it is added to.
     /// </summary>
-    public Task<BoxSet> CreateCollectionAsync(CollectionCreationOptions options)
+    public async Task<BoxSet> CreateCollectionAsync(CollectionCreationOptions options)
     {
         options.ItemIdList = options
             .ItemIdList.Select(id =>
@@ -50,8 +51,9 @@ public sealed class CollectionManagerDecorator(
             )
             .Distinct()
             .ToList();
+        var result = await inner.CreateCollectionAsync(options).ConfigureAwait(false);
         ReleasePending(options.ItemIdList);
-        return inner.CreateCollectionAsync(options);
+        return result;
     }
 
     // A title opened from search and put into a collection is kept: it shows in the library again.
@@ -70,14 +72,17 @@ public sealed class CollectionManagerDecorator(
         foreach (var id in ids)
         {
             if (Guid.TryParse(id, out var guid))
-                pendingTitles.Release(libraryManager.GetItemById(guid));
+            {
+                var item = libraryManager.GetItemById(guid);
+                pendingTitles.Release(item);
+                privateTitles.Release(item);
+            }
         }
     }
 
     public async Task AddToCollectionAsync(Guid collectionId, IEnumerable<Guid> itemIds)
     {
         itemIds = itemIds.ToList();
-        ReleasePending(itemIds.Select(i => i.ToString("N")));
         if (libraryManager.GetItemById(collectionId) is not BoxSet collection)
             throw new ArgumentException(
                 "No collection exists with the supplied collectionId " + collectionId
@@ -104,7 +109,10 @@ public sealed class CollectionManagerDecorator(
         }
 
         if (itemList is null)
+        {
+            ReleasePending(itemIds.Select(i => i.ToString("N")));
             return;
+        }
 
         var originalLen = collection.LinkedChildren.Length;
         LinkedChild[] newChildren = new LinkedChild[originalLen + itemList.Count];
@@ -130,6 +138,7 @@ public sealed class CollectionManagerDecorator(
             .UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None)
             .ConfigureAwait(false);
 
+        ReleasePending(itemIds.Select(i => i.ToString("N")));
         providerManager.QueueRefresh(
             collection.Id,
             new MetadataRefreshOptions(directoryService) { ForceSave = true },
