@@ -59,6 +59,7 @@ public class GelatoPlugin : BasePlugin<PluginConfiguration>, IHasWebPages
         "gelato-common.js",
         "gelato-settings.js",
         "gelato-setup.js",
+        "gelato-status.js",
     ];
 
     /// <inheritdoc />

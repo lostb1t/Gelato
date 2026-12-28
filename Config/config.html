@@ -28,6 +28,7 @@
               <button type="button" class="tab-button" role="tab" data-tab="search"><span class="material-icons search" aria-hidden="true"></span>Search</button>
               <button type="button" class="tab-button" role="tab" data-tab="playback"><span class="material-icons play_circle_outline" aria-hidden="true"></span>Playback</button>
               <button type="button" class="tab-button" role="tab" data-tab="userconfigs"><span class="material-icons people" aria-hidden="true"></span>Users</button>
+              <button type="button" class="tab-button" role="tab" data-tab="status"><span class="material-icons monitor_heart" aria-hidden="true"></span>Status</button>
               <span class="tabInk" aria-hidden="true"></span>
             </div>
             <button type="button" class="tabMore tabMoreLeft" tabindex="-1" aria-hidden="true"><span class="material-icons chevron_left"></span></button>
@@ -442,9 +443,25 @@
                 <div class="gelatoOverrideActions">
                   <button type="button" id="btnAddOverride" is="emby-button" class="raised emby-button">Save
                     override</button>
-                  <button type="button" id="btnCancelOverride" is="emby-button" class="emby-button">Cancel</button>
+                  <button type="button" id="btnCancelOverride" is="emby-button" class="raised emby-button">Cancel</button>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <!-- Status -->
+          <div id="tab-status" class="tab-content" role="tabpanel">
+            <div class="gelatoCard wide">
+              <h3><span class="material-icons fact_check" aria-hidden="true"></span>Health check
+                <button type="button" is="emby-button" class="raised emby-button" id="btnStatusReport">Copy report</button>
+                <button type="button" is="emby-button" class="raised emby-button" id="btnRefreshStatus">Refresh</button>
+              </h3>
+              <p class="cardLead">Looks for problems with your saved settings and your libraries. Nothing changes until you select a fix.</p>
+              <div id="statusProblems" aria-live="polite"></div>
+            </div>
+            <div class="gelatoCard wide">
+              <h3><span class="material-icons bar_chart" aria-hidden="true"></span>Your library in numbers</h3>
+              <div id="statusNumbers"><span class="gelatoSpin"></span></div>
             </div>
           </div>
 
