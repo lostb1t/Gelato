@@ -1747,6 +1747,42 @@ public class StremioStream
     public JsonElement? StreamData { get; set; }
 
     /// <summary>
+    /// Whether <see cref="Url"/> was built by <see cref="UseStreamingServer"/>.
+    /// </summary>
+    [JsonIgnore]
+    public bool OnStreamingServer { get; private set; }
+
+    /// <summary>
+    /// Gives a torrent stream, an info hash without a link, the link a Stremio streaming server
+    /// serves its file at: <c>/{infoHash}/{fileIdx}</c>, where -1 lets the server pick the
+    /// largest video file, with the stream's sources as <c>tr</c> parameters, prefixes included,
+    /// as Stremio's own client sends them.
+    /// </summary>
+    public void UseStreamingServer(string? streamingServerUrl)
+    {
+        if (
+            !string.IsNullOrWhiteSpace(Url)
+            || !IsInfoHash(InfoHash)
+            || StreamLinks.AsHttpUri(streamingServerUrl) is null
+        )
+        {
+            return;
+        }
+
+        var query = string.Join(
+            '&',
+            (Sources ?? []).Select(s => "tr=" + Uri.EscapeDataString(s))
+        );
+
+        Url =
+            $"{streamingServerUrl!.TrimEnd('/')}/{InfoHash!.ToLowerInvariant()}/{StreamingServerFileIdx}"
+            + (query.Length > 0 ? "?" + query : "");
+        OnStreamingServer = true;
+    }
+
+    private int StreamingServerFileIdx => FileIdx ?? -1;
+
+    /// <summary>
     /// Whether the stream's debrid service has the file (AIOStreams'
     /// <c>streamData.service.cached</c>); null when the stream does not say. A stream that is
     /// not cached answers with the service's short "not cached" clip.
@@ -1840,9 +1876,15 @@ public class StremioStream
     {
         string key;
 
+        // A streaming server link changes with the server's address and the trackers listed;
+        // the file it plays does not.
+        if (OnStreamingServer)
+        {
+            key = $"{InfoHash!.ToLowerInvariant()}/{StreamingServerFileIdx}";
+        }
         // Prefer URL identity when a direct URL exists, even if InfoHash is present.
         // Some providers attach the same InfoHash to multiple hosters (e.g. Dropload/SuperVideo).
-        if (!string.IsNullOrEmpty(Url))
+        else if (!string.IsNullOrEmpty(Url))
         {
             key = Url;
         }

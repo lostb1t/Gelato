@@ -22,6 +22,20 @@ public static class StreamLinks
             : null;
 
     /// <summary>
+    /// Whether <paramref name="path"/> is a link on the streaming server
+    /// (<see cref="Config.PluginConfiguration.StreamingServerUrl"/>). Such a stream is not probed
+    /// ahead of playback: the probe would start the torrent's download, and its upload to other
+    /// peers. Asked before the source goes into a response, which stubs its path.
+    /// </summary>
+    public static bool IsOnStreamingServer(string? path)
+    {
+        var server = GelatoPlugin.Instance!.Configuration.StreamingServerUrl;
+        return AsHttpUri(server) is not null
+            && path is not null
+            && path.StartsWith(server.TrimEnd('/') + "/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// The response once its headers are in, or null when the stream gives none within
     /// <paramref name="timeout"/> or cannot be reached. The request's own abort still throws.
     /// </summary>

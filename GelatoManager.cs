@@ -1832,13 +1832,15 @@ public sealed class GelatoManager(
         var acceptable = streams
             .Select(s =>
             {
+                s.UseStreamingServer(GelatoPlugin.Instance!.Configuration.StreamingServerUrl);
+
                 if (!s.IsValid())
                 {
                     _log.LogWarning("Invalid stream, skipping {StreamName}", s.Name);
                     return null;
                 }
 
-                if (s.IsTorrent())
+                if (s.IsTorrent() && !s.OnStreamingServer)
                 {
                     _log.LogDebug($"P2P stream, skipping {s.Name}");
                     return null;
