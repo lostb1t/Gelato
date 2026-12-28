@@ -9,6 +9,14 @@
     "owner": "lstb1t",
     "versions": [
       {
+        "changelog": "## [0.26.31.2] - 2026-12-28\n\n### 🐛 Bug Fixes\n\n- Sync release dates in bounded id batches (#397)\n- Search with an api key and no user (#399)\n- Do not stream episodes a double file holds (#400)\n- Say so when a title has no stream to play (#401)\n- List episodes all day on their release day (#402)\n- Follow a release time corrected within the day (#403)\n- Open episodes faster with slow DNS or a big library (#404)\n- Keep the tmdb id a title was opened by (#405)\n- Keep versions probed while their folder moves (#406)\n- Import enabled catalogs once a day (#407)\n- Start with little memory when movies have many versions (#408)\n- Keep versions synced while their folder moves (#409)\n- Keep library views small when movies have many versions (#411)\n- Resume double-episode files at the right spot (#412)\n- No resume point past an episode's end (#413)\n- Keep at most 100 versions of a movie or episode (#414)\n- Keep a version's details when its link serves a clip (#415)\n",
+        "checksum": "12be469aa4ec2d79fdff08e47f7a4c24",
+        "sourceUrl": "https://github.com/lostb1t/Gelato/releases/download/v0.26.31.2/gelato_0.26.31.2.zip",
+        "targetAbi": "12.1.0.0",
+        "timestamp": "2026-12-28T00:42:32Z",
+        "version": "0.26.31.2"
+      },
+      {
         "changelog": "## [0.26.31.1] - 2026-11-29\n\n### 🐛 Bug Fixes\n\n- Refill missing episodes of ended local series (#383)\n- Time downloaded subtitles to the played file (#385)\n- Keep jellyfin responsive during many stream syncs (#384)\n- Show new episodes on their release day (#386)\n- Play a version that a stream sync replaced (#387)\n- Load a page opened while a next episode's stream sync fails (#388)\n",
         "checksum": "d82ec6f68cdc1a7476a4b926561718bb",
         "sourceUrl": "https://github.com/lostb1t/Gelato/releases/download/v0.26.31.1/gelato_0.26.31.1.zip",
@@ -239,14 +247,6 @@
         "targetAbi": "10.11.6.0",
         "timestamp": "2026-05-18T07:34:53Z",
         "version": "0.26.15.1"
-      },
-      {
-        "changelog": "## [0.26.15.0] - 2026-05-13\n\n### 🚀 Features\n\n- Hide path on pkaybackinfo to prevent leaking\n",
-        "checksum": "cbdded8b326530c0b2b846c1a7eee17a",
-        "sourceUrl": "https://github.com/lostb1t/Gelato/releases/download/v0.26.15.0/gelato_0.26.15.0.zip",
-        "targetAbi": "10.11.6.0",
-        "timestamp": "2026-05-13T21:04:55Z",
-        "version": "0.26.15.0"
       }
     ]
   }
