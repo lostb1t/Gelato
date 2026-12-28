@@ -63,11 +63,15 @@ public sealed class ChapterManagerDecorator(IChapterManager inner) : IChapterMan
 /// video. Jellyfin only skips items without media streams, so a stream row that has been probed
 /// passes, and trickplay then checks <c>File.Exists</c> on its URL and logs
 /// "Media not found at {Path}" as a warning, once per configured width on every run. That URL
-/// carries the debrid API key. Trickplay cannot be extracted from a remote stream anyway, and
+/// carries the debrid API key. Streams get theirs from <see cref="Services.InstantTrickplay"/>, and
 /// with extraction disabled the same refresh would delete any trickplay data the item has.
 /// Local files with a Stremio id are passed through.
 /// </remarks>
-public sealed class TrickplayManagerDecorator(ITrickplayManager inner) : ITrickplayManager
+public sealed class TrickplayManagerDecorator(
+    ITrickplayManager inner,
+    Services.InstantTrickplay instant,
+    Lazy<MediaBrowser.Controller.Library.ILibraryManager> library
+) : ITrickplayManager
 {
     public Task RefreshTrickplayDataAsync(
         Video video,
@@ -106,16 +110,42 @@ public sealed class TrickplayManagerDecorator(ITrickplayManager inner) : ITrickp
     public Task DeleteTrickplayDataAsync(Guid itemId, CancellationToken cancellationToken) =>
         inner.DeleteTrickplayDataAsync(itemId, cancellationToken);
 
-    public Task<Dictionary<string, Dictionary<int, TrickplayInfo>>> GetTrickplayManifest(
+    public async Task<Dictionary<string, Dictionary<int, TrickplayInfo>>> GetTrickplayManifest(
         BaseItem item
-    ) => inner.GetTrickplayManifest(item);
+    )
+    {
+        if (item is not Video video || !video.IsGelatoPlaybackItem())
+            return await inner.GetTrickplayManifest(item).ConfigureAwait(false);
 
-    public Task<string> GetTrickplayTilePathAsync(
+        var title = video.PrimaryVersionId is { } primary
+            ? library.Value.GetItemById(primary) as Video ?? video
+            : video;
+        var versions = library.Value.GetLinkedAlternateVersions(title).ToList();
+        // Jellyfin builds every version's media source for its answer, and has none for a stream:
+        // only worth it for a file somebody merged in.
+        var manifest =
+            !title.IsGelatoPlaybackItem() || versions.Any(v => !v.IsStreamRow())
+                ? await inner.GetTrickplayManifest(item).ConfigureAwait(false)
+                : [];
+        foreach (var (source, info) in instant.Listed(title, [.. versions.Where(v => v.IsStreamRow())]))
+            manifest.TryAdd(source.ToString("N"), new() { [info.Width] = info });
+        return manifest;
+    }
+
+    public async Task<string> GetTrickplayTilePathAsync(
         BaseItem item,
         int width,
         int index,
         bool saveWithMedia
-    ) => inner.GetTrickplayTilePathAsync(item, width, index, saveWithMedia);
+    ) =>
+        width == Services.InstantTrickplay.Width
+        && item.IsGelatoPlaybackItem()
+        && instant.RowOf(item) is { } row
+        && instant.Describe(row) is not null
+            ? await instant.GetAsync(row, index).ConfigureAwait(false) ?? string.Empty
+            : await inner
+                .GetTrickplayTilePathAsync(item, width, index, saveWithMedia)
+                .ConfigureAwait(false);
 
     public string GetTrickplayDirectory(
         BaseItem item,

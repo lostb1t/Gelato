@@ -116,6 +116,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool PreProbe { get; set; } = true;
 
     /// <summary>
+    /// While a stream plays, make the scrubbing previews nobody has asked for yet, so whoever
+    /// watches it next has them all (<see cref="Services.InstantTrickplay"/>). Off by default: it
+    /// downloads a part of the file on top of what plays.
+    /// </summary>
+    public bool FillPreviews { get; set; }
+
+    /// <summary>
     /// When the stream a title plays by default does not start (a dead or truncated debrid
     /// link), play the next of its streams instead. A version picked by hand is played as it is.
     /// </summary>
@@ -309,6 +316,7 @@ public class UserConfig
             MaxCollectionItems = baseConfig.MaxCollectionItems,
             RemuxDbEnabled = baseConfig.RemuxDbEnabled,
             PreProbe = baseConfig.PreProbe,
+            FillPreviews = baseConfig.FillPreviews,
             PlaybackFailover = baseConfig.PlaybackFailover,
             RemuxDbContribute = baseConfig.RemuxDbContribute,
             RemuxDbUrl = baseConfig.RemuxDbUrl,

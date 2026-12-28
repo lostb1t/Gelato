@@ -137,6 +137,7 @@ public sealed class HealthReport(
         yield return ("lazy images", OnOff(cfg.LazyImages));
         yield return ("RemuxDB", OnOff(cfg.RemuxDbEnabled));
         yield return ("probe ahead", OnOff(cfg.PreProbe));
+        yield return ("previews filled during playback", OnOff(cfg.FillPreviews));
         yield return ("try the next stream", OnOff(cfg.PlaybackFailover));
         yield return ("local network streams", OnOff(cfg.AllowLocalNetworkStreams));
         yield return ("streaming server set", YesNo(!string.IsNullOrWhiteSpace(cfg.StreamingServerUrl)));

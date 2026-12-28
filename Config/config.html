@@ -311,6 +311,14 @@
 
               <div class="checkboxContainer checkboxContainer-withDescription">
                 <label>
+                  <input is="emby-checkbox" type="checkbox" id="chkFillPreviews" />
+                  <span>Make all scrubbing previews while a stream plays</span>
+                </label>
+                <div class="fieldDescription">Gelato makes a preview when someone scrubs to a spot for the first time, which takes a moment. On, it also makes the rest in the background while the stream plays, so the next person to watch it has them all. That downloads more from your debrid service: up to about 700 MB for a 4K movie, less when it has a smaller version of the same cut. Previews need <b>Enable trickplay image extraction</b> turned on in the library's settings.</div>
+              </div>
+
+              <div class="checkboxContainer checkboxContainer-withDescription">
+                <label>
                   <input is="emby-checkbox" type="checkbox" id="chkPlaybackFailover" />
                   <span>Try the next stream when one doesn't start</span>
                 </label>
