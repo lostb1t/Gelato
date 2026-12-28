@@ -64,7 +64,7 @@ An approved request adds the movie or series to your library, and Seerr marks it
 ## Notes
 
 - Gelato supports only **AIOStreams**.
-- **Torrent streams** (without a debrid service) play when **Streaming server URL** on the **Playback** tab points at a Stremio streaming server, such as [rivulet-engine](https://github.com/rivulet-kodi/rivulet-engine). The server downloads the torrent while it plays and shares it with other peers. Empty, Gelato skips torrent streams.
+- **Torrent streams** (without a debrid service) play when **Streaming server URL** on the **Playback** tab points at a Stremio streaming server. The server downloads the torrent while it plays and shares it with other peers. Empty, Gelato skips torrent streams.
 
 ### RemuxDB
 
