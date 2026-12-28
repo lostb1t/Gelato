@@ -1225,7 +1225,7 @@ export default function (view) {
 
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
-      editBtn.className = 'emby-button';
+      editBtn.className = 'raised emby-button';
       editBtn.is = 'emby-button';
       editBtn.innerHTML = 'Edit';
       editBtn.onclick = () => editOverride(userId);
@@ -1233,7 +1233,7 @@ export default function (view) {
 
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
-      delBtn.className = 'emby-button';
+      delBtn.className = 'raised emby-button';
       delBtn.is = 'emby-button';
       delBtn.innerHTML = 'Delete';
       delBtn.onclick = () => deleteOverride(userId);
