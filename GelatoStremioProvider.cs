@@ -1755,7 +1755,8 @@ public class StremioStream
     /// <summary>
     /// Gives a torrent stream, an info hash without a link, the link a Stremio streaming server
     /// serves its file at: <c>/{infoHash}/{fileIdx}</c>, where -1 lets the server pick the
-    /// largest video file, with the stream's trackers as <c>tr</c> parameters.
+    /// largest video file, with the stream's sources as <c>tr</c> parameters, prefixes included,
+    /// as Stremio's own client sends them.
     /// </summary>
     public void UseStreamingServer(string? streamingServerUrl)
     {
@@ -1768,11 +1769,10 @@ public class StremioStream
             return;
         }
 
-        var trackers = (Sources ?? [])
-            .Where(s => s.StartsWith("tracker:", StringComparison.Ordinal))
-            .Distinct()
-            .Select(s => "tr=" + Uri.EscapeDataString(s["tracker:".Length..]));
-        var query = string.Join('&', trackers);
+        var query = string.Join(
+            '&',
+            (Sources ?? []).Select(s => "tr=" + Uri.EscapeDataString(s))
+        );
 
         Url =
             $"{streamingServerUrl!.TrimEnd('/')}/{InfoHash!.ToLowerInvariant()}/{StreamingServerFileIdx}"
@@ -1780,7 +1780,7 @@ public class StremioStream
         OnStreamingServer = true;
     }
 
-    private int StreamingServerFileIdx => FileIdx is >= 0 ? FileIdx.Value : -1;
+    private int StreamingServerFileIdx => FileIdx ?? -1;
 
     /// <summary>
     /// Whether the stream's debrid service has the file (AIOStreams'
