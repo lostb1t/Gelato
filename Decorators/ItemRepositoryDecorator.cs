@@ -54,6 +54,8 @@ public sealed class GelatoItemRepository(
     public QueryResult<BaseItem> GetItems(InternalItemsQuery filter)
     {
         filter = ApplyFilters(filter);
+        if (ListsSearchMatches(filter))
+            return new QueryResult<BaseItem>();
         if (!MayHoldManyVersions(filter))
             return inner.GetItems(filter);
 
@@ -90,9 +92,25 @@ public sealed class GelatoItemRepository(
     public IReadOnlyList<BaseItem> GetItemList(InternalItemsQuery filter)
     {
         filter = ApplyFilters(filter);
+        if (ListsSearchMatches(filter))
+            return [];
         return MayHoldManyVersions(filter)
             ? GetIdsThenItems(filter)
             : inner.GetItemList(filter);
+    }
+
+    /// <summary>
+    /// Whether the query is a search's listing of its matches. It is answered with their ids, in
+    /// <see cref="SearchListing"/>, and no items.
+    /// </summary>
+    private bool ListsSearchMatches(InternalItemsQuery filter)
+    {
+        var listing = _http.ReadRequest(ctx => SearchListing.Find(ctx, filter.ItemIds), null);
+        if (listing is null)
+            return false;
+
+        listing.Ids = inner.GetItemIdsList(filter);
+        return true;
     }
 
     private IReadOnlyList<BaseItem> GetIdsThenItems(InternalItemsQuery filter) =>
