@@ -21,7 +21,8 @@ namespace Gelato.Services;
 /// </remarks>
 public sealed class PrivateSearchTitles(
     IItemPersistenceService persistence,
-    Lazy<ILibraryManager> libraryManager
+    Lazy<ILibraryManager> libraryManager,
+    ItemIdLookup lookup
 )
 {
     public const string Tag = "gelato-private";
@@ -29,6 +30,9 @@ public sealed class PrivateSearchTitles(
 
     public static string OwnerTag(Guid userId) =>
         OwnerPrefix + userId.ToString("N", CultureInfo.InvariantCulture);
+
+    /// <summary>The ids of all titles carrying the private mark.</summary>
+    public Guid[] Ids() => lookup.WithTag(Tag);
 
     /// <summary>Whether <paramref name="tag"/> is one of Gelato's own private marks.</summary>
     public static bool IsMark(string tag) =>
@@ -86,6 +90,23 @@ public sealed class PrivateSearchTitles(
 
         title.Tags = [.. title.Tags, owner];
         Save(title);
+    }
+
+    /// <summary>
+    /// Releases private titles whose owners are all gone (the user was deleted): with no owner
+    /// left, the title would be hidden from everyone, including admins. Search already reveals
+    /// that a title exists, and the deleted user's watch state is gone with their account, so
+    /// making the title public again leaks nothing the search did not.
+    /// </summary>
+    public void ReleaseOrphans(IEnumerable<BaseItem> privateTitles)
+    {
+        foreach (var title in privateTitles)
+        {
+            if (!IsPrivate(title)) continue;
+            var hasOwner = (title.Tags ?? []).Any(t =>
+                t.StartsWith(OwnerPrefix, StringComparison.OrdinalIgnoreCase));
+            if (!hasOwner) Release(title);
+        }
     }
 
     /// <summary>Makes a title public: a catalog lists it for everyone.</summary>
