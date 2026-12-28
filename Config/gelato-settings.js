@@ -684,13 +684,14 @@ export default function (view) {
     }
   }
 
-  // The libraries whose own series are not extended. Only asked for while series are.
-  function fillTreeExceptions(ids) {
+  // The libraries whose own series are not extended, saved as their folders: a renamed library
+  // gets a new id. Only asked for while series are extended.
+  function fillTreeExceptions(paths) {
     treeExceptionsList.replaceChildren(...libraries.filter(l => libraryFits(l, 'series')).map(l => {
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.value = l.Id;
-      input.checked = ids.includes(l.Id);
+      input.checked = (l.Locations || []).some(p => paths.includes(p));
       const label = tableCheckbox(input);
       label.style.display = 'flex';
       label.querySelector('.checkboxLabel').textContent = l.Name;
@@ -706,8 +707,9 @@ export default function (view) {
   // What the list doesn't show stays as saved: the libraries may not have loaded.
   function pickedTreeExceptions(saved) {
     const boxes = [...treeExceptionsList.querySelectorAll('input')];
-    return saved.filter(id => !boxes.some(b => b.value === id))
-      .concat(boxes.filter(b => b.checked).map(b => b.value));
+    const foldersOf = picked => picked.flatMap(b => libraries.find(l => l.Id === b.value)?.Locations || []);
+    const shown = foldersOf(boxes);
+    return [...new Set([...saved.filter(p => !shown.includes(p)), ...foldersOf(boxes.filter(b => b.checked))])];
   }
 
   chkExtendLocalSeriesTrees.addEventListener('change', showTreeExceptions);

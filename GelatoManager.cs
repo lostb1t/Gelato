@@ -2716,8 +2716,9 @@ public sealed class GelatoManager(
     /// the libraries that setting leaves alone.
     /// </summary>
     /// <remarks>
-    /// A folder can be in two libraries, and the series is one item in both: one that leaves it
-    /// alone is enough, or that library would list the added episodes after all.
+    /// One folder of a library is enough to know it by, so it stays left alone when it gets another
+    /// folder or loses one. A folder can be in two libraries, and the series is one item in both:
+    /// one that leaves it alone is enough, or that library would list the added episodes after all.
     /// </remarks>
     public bool ExtendsLocalTree(PluginConfiguration cfg, Series series)
     {
@@ -2729,11 +2730,9 @@ public sealed class GelatoManager(
 
         return !libraryManager
             .GetCollectionFolders(series)
-            .Any(f =>
-                cfg.ExtendLocalSeriesTreesExcept.Any(id =>
-                    Guid.TryParse(id, out var library) && library == f.Id
-                )
-            );
+            .OfType<ICollectionFolder>()
+            .SelectMany(l => l.PhysicalLocations)
+            .Any(l => cfg.ExtendLocalSeriesTreesExcept.Any(p => SamePath(p, l)));
     }
 
     /// <summary>

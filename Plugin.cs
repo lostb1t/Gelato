@@ -92,7 +92,7 @@ public class GelatoPlugin : BasePlugin<PluginConfiguration>, IHasWebPages
             || (
                 cfg.ExtendLocalSeriesTrees
                 && !Configuration
-                    .ExtendLocalSeriesTreesExcept.ToHashSet(StringComparer.OrdinalIgnoreCase)
+                    .ExtendLocalSeriesTreesExcept.ToHashSet()
                     .SetEquals(cfg.ExtendLocalSeriesTreesExcept)
             );
         base.UpdateConfiguration(cfg);
@@ -106,12 +106,13 @@ public class GelatoPlugin : BasePlugin<PluginConfiguration>, IHasWebPages
         _manager.AdoptParkedSoon();
 
         // The task adds the missing seasons and episodes to local series, or removes them once
-        // the setting is off or leaves their library out. Jellyfin starts it now when idle; a run in progress read the old
-        // value, so it runs once more after that one (its queue holds a task once).
+        // the setting is off or leaves their library out. Jellyfin starts it now when idle; a run
+        // in progress read the old value, so it runs once more after that one (its queue holds a
+        // task once).
         if (treesChanged)
         {
             _log.LogInformation(
-                "Extending local series trees is {State}, except in {Count} libraries, queueing the series tree sync",
+                "Extending local series trees is {State}, except in {Count} library folders, queueing the series tree sync",
                 cfg.ExtendLocalSeriesTrees ? "on" : "off",
                 cfg.ExtendLocalSeriesTreesExcept.Count
             );
