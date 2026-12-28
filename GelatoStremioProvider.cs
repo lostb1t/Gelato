@@ -1027,6 +1027,17 @@ public class StremioMeta
     [JsonPropertyName("_metaProvider")]
     public string? MetaProvider { get; set; }
 
+    /// <summary>The weekdays a running series airs on, from AIOMetadata 3.6 and later.</summary>
+    [JsonConverter(typeof(StringOrArrayConverter))]
+    public string? AirDays { get; set; }
+
+    /// <summary>
+    /// The time of day it airs at ("03:00"), sent along with <see cref="AirDays"/> and left out
+    /// when the provider has none.
+    /// </summary>
+    [JsonConverter(typeof(StringOrArrayConverter))]
+    public string? AirTime { get; set; }
+
     /// <summary>
     /// The TMDB id the title was asked for by, when the addon answered under another id.
     /// </summary>
@@ -1173,24 +1184,35 @@ public class StremioMeta
     /// Moves guessed release times of a series and its episodes to the start of the release day.
     /// </summary>
     /// <remarks>
-    /// TMDB has no air times, so AIOMetadata sends 20:00 in the country of origin for a series it
-    /// takes from TMDB (noon UTC for a country it does not know). The unreleased filter hid an
-    /// episode out since the morning until then. Other providers send real times, and a real
-    /// 20:00 looks the same, so only the provider tells them apart. Only for a meta as the addon
-    /// sent it: a second call would take the start of the day for a guess.
+    /// Without an air time AIOMetadata sends 20:00 in the country of origin (noon UTC for a country
+    /// it does not know). The unreleased filter hid an episode out since the morning until then.
+    /// A real 20:00 looks the same, so a time is moved only when the meta says it is a guess
+    /// (<see cref="HasGuessedReleaseTimes"/>). Only for a meta as the addon sent it: a second call
+    /// would take the start of the day for a guess.
     /// </remarks>
     public void ReleaseFromStartOfDay()
     {
-        if (
-            Type != StremioMediaType.Series
-            || !string.Equals(MetaProvider, "tmdb", StringComparison.OrdinalIgnoreCase)
-        )
+        if (Type != StremioMediaType.Series || !HasGuessedReleaseTimes())
             return;
 
         Released = StartOfReleaseDay(Released);
         foreach (var video in Videos ?? [])
             video.Released = StartOfReleaseDay(video.Released);
     }
+
+    /// <summary>
+    /// Whether AIOMetadata had no air time for the series: TMDB never has one, TVDB has none when
+    /// the meta names the air days without a time. Without the days it says nothing (an older
+    /// AIOMetadata, an ended series), so the times count as real. TVmaze is left out: its episodes
+    /// carry times of their own, whatever the series says.
+    /// </summary>
+    private bool HasGuessedReleaseTimes() =>
+        MetaProvider?.ToLowerInvariant() switch
+        {
+            "tmdb" => true,
+            "tvdb" => !string.IsNullOrWhiteSpace(AirDays) && string.IsNullOrWhiteSpace(AirTime),
+            _ => false,
+        };
 
     /// <summary>
     /// Midnight in the country of origin, 20 hours before the guess, but not before the release
