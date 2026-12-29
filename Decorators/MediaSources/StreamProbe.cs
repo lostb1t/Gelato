@@ -234,7 +234,27 @@ internal sealed class StreamProbe(
     /// Reads the stream's tracks and runtime into the row. False when the stream could not be
     /// read: the row then still has what it had before, RemuxDB's details for one.
     /// </summary>
+    /// <remarks>
+    /// One probe per row at a time. Two at once share the temporary file, and the second took the
+    /// first one's for the row's own path, put it back at its end, and the row was saved with it.
+    /// </remarks>
     internal async Task<bool> ProbeStreamAsync(Video owner, string streamUrl, CancellationToken ct)
+    {
+        var answered = false;
+        await _probes
+            .RunQueuedAsync(
+                owner.Id,
+                async token =>
+                    answered = await ProbeAloneAsync(owner, streamUrl, token).ConfigureAwait(false),
+                ct
+            )
+            .ConfigureAwait(false);
+        return answered;
+    }
+
+    private readonly KeyLock _probes = new();
+
+    private async Task<bool> ProbeAloneAsync(Video owner, string streamUrl, CancellationToken ct)
     {
         // Named after the row, not the release: Jellyfin's probe takes subtitle files named like
         // the release, which is how Gelato saves them, into the row's streams at index 0 and

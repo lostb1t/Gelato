@@ -292,18 +292,14 @@ namespace Gelato.Decorators
                             if (AlreadySaved(video, subtitleId))
                                 return;
 
-                            var originalPath = video.Path;
-                            video.Path = video.GelatoSubtitlePathName();
-                            try
-                            {
-                                await _inner
-                                    .DownloadSubtitles(video, libraryOptions, subtitleId, ct)
-                                    .ConfigureAwait(false);
-                            }
-                            finally
-                            {
-                                video.Path = originalPath;
-                            }
+                            await _inner
+                                .DownloadSubtitles(
+                                    CopyWithPath(video, video.GelatoSubtitlePathName()),
+                                    libraryOptions,
+                                    subtitleId,
+                                    ct
+                                )
+                                .ConfigureAwait(false);
                         },
                         cancellationToken
                     )
@@ -369,19 +365,24 @@ namespace Gelato.Decorators
             // Jellyfin reads the library options itself here, so the folder cannot be chosen
             // through them: a path inside the item's metadata folder makes that folder the
             // "media folder" as well.
-            var originalPath = video.Path;
-            video.Path = Path.Combine(
+            var path = Path.Combine(
                 video.GetInternalMetadataPath(),
                 video.GelatoSubtitlePathName()
             );
-            try
-            {
-                await _inner.UploadSubtitle(video, response).ConfigureAwait(false);
-            }
-            finally
-            {
-                video.Path = originalPath;
-            }
+            await _inner.UploadSubtitle(CopyWithPath(video, path), response).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// The item with another path, on a copy from the database: the instance at hand is the
+        /// one every request of the server gets, and a playback that started meanwhile took the
+        /// subtitle's file name for the stream's address.
+        /// </summary>
+        private Video CopyWithPath(Video video, string path)
+        {
+            // Deleted meanwhile when the database has none: no request gets that instance.
+            var copy = _libraryManager.Value.RetrieveItem(video.Id) as Video ?? video;
+            copy.Path = path;
+            return copy;
         }
 
         public Task<SubtitleResponse> GetRemoteSubtitles(

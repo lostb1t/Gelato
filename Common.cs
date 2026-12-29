@@ -144,7 +144,15 @@ public static class Utils
 
 public sealed class KeyLock
 {
-    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _queues = new();
+    private sealed class Queue
+    {
+        public readonly SemaphoreSlim Turn = new(1, 1);
+
+        // Running or waiting, under the lock on _queues.
+        public int Users;
+    }
+
+    private readonly Dictionary<Guid, Queue> _queues = [];
     private readonly ConcurrentDictionary<Guid, Lazy<Task>> _inflight = new();
 
     public Task RunSingleFlightAsync(
@@ -169,15 +177,35 @@ public sealed class KeyLock
         CancellationToken ct = default
     )
     {
-        var sem = _queues.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
-        await sem.WaitAsync(ct).ConfigureAwait(false);
+        // Counted before it waits: a queue dropped between the two let the next caller start one
+        // of its own and run at the same time.
+        Queue? queue;
+        lock (_queues)
+        {
+            if (!_queues.TryGetValue(key, out queue))
+                _queues[key] = queue = new Queue();
+            queue.Users++;
+        }
+
         try
         {
-            await action(ct).ConfigureAwait(false);
+            await queue.Turn.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await action(ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                queue.Turn.Release();
+            }
         }
         finally
         {
-            ReleaseAndMaybeRemove(key, sem);
+            lock (_queues)
+            {
+                if (--queue.Users == 0)
+                    _queues.Remove(key);
+            }
         }
     }
 
@@ -190,16 +218,6 @@ public sealed class KeyLock
         finally
         {
             _inflight.TryRemove(key, out _);
-        }
-    }
-
-    private void ReleaseAndMaybeRemove(Guid key, SemaphoreSlim sem)
-    {
-        sem.Release();
-        if (sem.CurrentCount == 1 && sem.Wait(0))
-        {
-            sem.Release();
-            _queues.TryRemove(key, out _);
         }
     }
 }

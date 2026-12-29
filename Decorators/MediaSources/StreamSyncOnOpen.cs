@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Gelato.Providers;
 using Jellyfin.Data;
 using Jellyfin.Extensions;
@@ -27,7 +28,13 @@ internal sealed class StreamSyncOnOpen(
     private readonly ILogger<MediaSourceManagerDecorator> _log = log;
     private readonly Lazy<GelatoManager> _manager = manager;
     private readonly Lazy<SubtitleProvider> _subtitleProvider = subtitleProvider;
-    private readonly KeyLock _lock = new();
+
+    // One per user: who opens a title while another user's sync of it runs needs one of their own,
+    // or the versions are listed without any of his. The syncs of one title still run one after
+    // the other (GelatoManager.SyncStreams).
+    private readonly ConcurrentDictionary<Guid, KeyLock> _locks = new();
+
+    private KeyLock LockOf(Guid userId) => _locks.GetOrAdd(userId, _ => new KeyLock());
 
     private static readonly int Slots = Math.Max(8, Environment.ProcessorCount);
 
@@ -48,7 +55,7 @@ internal sealed class StreamSyncOnOpen(
     }
 
     /// <summary>
-    /// Syncs the item's streams for the user, once at a time per item, and waits for it: the
+    /// Syncs the item's streams for the user, once at a time per item and user, and waits for it: the
     /// version list built next lists what the sync wrote. Skipped, so the list has what the
     /// library holds, when <see cref="Slots"/> requests are waiting for a sync already, and,
     /// unless the request is for playback, when the item's sync failed a moment ago.
@@ -106,7 +113,7 @@ internal sealed class StreamSyncOnOpen(
     private void SyncAndWait(BaseItem item, Guid userId, StremioUri uri, string cacheKey)
     {
         // Bug in web UI that calls the detail page twice. So that's why there's a lock.
-        _lock
+        LockOf(userId)
             .RunSingleFlightAsync(
                 item.Id,
                 async ct =>
@@ -161,7 +168,7 @@ internal sealed class StreamSyncOnOpen(
     }
 
     /// <summary>
-    /// The sync inside the item's single flight. It does not throw: every request that joins the
+    /// The sync inside the item's and user's single flight. It does not throw: every request that joins the
     /// flight would get the exception.
     /// </summary>
     private async Task SyncOrRememberFailureAsync(
@@ -214,7 +221,7 @@ internal sealed class StreamSyncOnOpen(
             && !manager.HasStreamSyncFailed(syncKey, syncItemId)
         )
         {
-            await _lock
+            await LockOf(userId)
                 .RunSingleFlightAsync(
                     item.Id,
                     ct => SyncOrRememberFailureAsync(item, userId, syncKey, false, ct)
