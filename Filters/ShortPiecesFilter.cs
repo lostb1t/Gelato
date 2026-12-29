@@ -33,10 +33,18 @@ public sealed class ShortPiecesFilter(InstantTrickplay previews) : IAsyncActionF
         };
 
     /// <summary>
-    /// For a play that comes before the index was read: most take 200 to 600 ms, and the longer
-    /// pieces cost seconds, at every jump again.
+    /// For a play that comes before the index was read. From a debrid that took 1.5 to 3.5 s, and
+    /// long pieces of a heavy film cost more, at every jump again: two of 6 s at 57 Mbit/s took 7.
     /// </summary>
-    private static readonly TimeSpan Wait = TimeSpan.FromMilliseconds(1000);
+    private static TimeSpan WaitFor(MediaSourceInfo source) =>
+        TimeSpan.FromSeconds(
+            source.Bitrate switch
+            {
+                >= 40_000_000 => 4,
+                >= 20_000_000 => 2.5,
+                _ => 1,
+            }
+        );
 
     // Apple's players want 6, and Jellyfin keeps to it for them.
     private static readonly string[] Apple = ["AppleTV", "cfnetwork", "ipad", "iphone", "ipod"];
@@ -67,7 +75,7 @@ public sealed class ShortPiecesFilter(InstantTrickplay previews) : IAsyncActionF
                 source.TranscodingUrl is { } url
                 && url.Contains(".m3u8?", StringComparison.OrdinalIgnoreCase)
                 && !url.Contains("SegmentLength=", StringComparison.OrdinalIgnoreCase)
-                && (source == plays ? await previews.IndexOfAsync(source, Wait) : previews.IndexOf(source))
+                && (source == plays ? await previews.IndexOfAsync(source, WaitFor(source)) : previews.IndexOf(source))
                     is { } index
                 && LengthsFor(source).FirstOrDefault(index.Allows) is > 0 and var seconds
             )

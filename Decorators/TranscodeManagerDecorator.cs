@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Gelato.Services;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Streaming;
 using Microsoft.Extensions.Logging;
@@ -7,6 +8,7 @@ namespace Gelato.Decorators;
 
 /// <summary>
 /// Ends a device's last stream when it starts the next one, and corrects how ffmpeg jumps in one.
+/// Previews made ahead wait for it to play.
 /// </summary>
 /// <remarks>
 /// A player that is closed or gives up does not always tell Jellyfin, which then lets its ffmpeg go
@@ -19,6 +21,7 @@ namespace Gelato.Decorators;
 /// </remarks>
 public sealed class TranscodeManagerDecorator(
     ITranscodeManager inner,
+    InstantTrickplay previews,
     ILogger<TranscodeManagerDecorator> log
 ) : ITranscodeManager, IDisposable
 {
@@ -47,7 +50,10 @@ public sealed class TranscodeManagerDecorator(
             EndLast(device, session, stream);
 
         if (hls && stream)
+        {
             commandLineArguments = WithSoundFromTheStart(commandLineArguments);
+            previews.StreamStarts(outputPath);
+        }
 
         return inner.StartFfMpeg(
             state,
@@ -166,7 +172,12 @@ public sealed class TranscodeManagerDecorator(
     public TranscodingJob? OnTranscodeBeginRequest(string path, TranscodingJobType type) =>
         inner.OnTranscodeBeginRequest(path, type);
 
-    public void OnTranscodeEndRequest(TranscodingJob job) => inner.OnTranscodeEndRequest(job);
+    public void OnTranscodeEndRequest(TranscodingJob job)
+    {
+        inner.OnTranscodeEndRequest(job);
+        if (job.Path is { } output)
+            previews.PieceServed(output);
+    }
 
     public ValueTask<IDisposable> LockAsync(string outputPath, CancellationToken cancellationToken) =>
         inner.LockAsync(outputPath, cancellationToken);
