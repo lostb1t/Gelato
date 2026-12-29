@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging;
 namespace Gelato.Decorators;
 
 /// <summary>
-/// Ends a device's last stream when it starts the next one.
+/// Ends a device's last stream when it starts the next one, and corrects how ffmpeg jumps in one.
 /// </summary>
 /// <remarks>
 /// A player that is closed or gives up does not always tell Jellyfin, which then lets its ffmpeg go
@@ -40,12 +40,14 @@ public sealed class TranscodeManagerDecorator(
         string? workingDirectory = null
     )
     {
+        var hls = transcodingJobType == TranscodingJobType.Hls;
+        var stream = state.MediaSource?.Path.IsUrl() == true;
         // Only HLS: a progressive one ends with its connection, and may be a download.
-        if (
-            transcodingJobType == TranscodingJobType.Hls
-            && state.Request is { DeviceId: { Length: > 0 } device, PlaySessionId: { Length: > 0 } session }
-        )
-            EndLast(device, session, state.MediaSource?.Path.IsUrl() == true);
+        if (hls && state.Request is { DeviceId: { Length: > 0 } device, PlaySessionId: { Length: > 0 } session })
+            EndLast(device, session, stream);
+
+        if (hls && stream)
+            commandLineArguments = WithSoundFromTheStart(commandLineArguments);
 
         return inner.StartFfMpeg(
             state,
@@ -56,6 +58,29 @@ public sealed class TranscodeManagerDecorator(
             cancellationTokenSource,
             workingDirectory
         );
+    }
+
+    /// <summary>
+    /// Has the sound of a remuxed stream start where its picture does after a jump.
+    /// </summary>
+    /// <remarks>
+    /// Jellyfin seeks half a second past the piece's start, for ffmpeg to take the full picture
+    /// there. ffmpeg starts the copied picture at that one, and cuts converted sound at the exact
+    /// time. A player that jumped into the half second without sound asks for the piece before,
+    /// and Jellyfin starts ffmpeg all over again for it.
+    /// </remarks>
+    private static string WithSoundFromTheStart(string arguments)
+    {
+        const string Seek = "-ss ";
+        var seek = arguments.IndexOf(Seek, StringComparison.Ordinal);
+        var input = arguments.IndexOf("-i ", StringComparison.Ordinal);
+        return
+            seek >= 0
+            && seek < input
+            && arguments.Contains("-codec:v:0 copy", StringComparison.Ordinal)
+            && !arguments.Contains("-noaccurate_seek", StringComparison.Ordinal)
+            ? arguments.Insert(seek, "-noaccurate_seek ")
+            : arguments;
     }
 
     private void EndLast(string device, string session, bool stream)
