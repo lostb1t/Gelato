@@ -30,6 +30,7 @@ namespace Gelato.Services;
 /// </remarks>
 public sealed class InstantTrickplay(
     IHttpClientFactory http,
+    KeptBytes kept,
     IMediaEncoder encoder,
     PreviewFiles files,
     Lazy<ILibraryManager> library,
@@ -111,6 +112,7 @@ public sealed class InstantTrickplay(
     private static readonly TimeSpan Forget = TimeSpan.FromHours(2);
 
     private readonly IHttpClientFactory _http = http;
+    private readonly KeptBytes _kept = kept;
     private readonly IMediaEncoder _encoder = encoder;
     private readonly ILogger _log = log;
     private readonly ConcurrentDictionary<(Guid User, Guid Title), (Guid Row, DateTime Until)> _rows = new();
@@ -183,6 +185,7 @@ public sealed class InstantTrickplay(
                 ex is OperationCanceledException or TimeoutException
                 || ex is SocketException { SocketErrorCode: SocketError.TimedOut };
             host.QuietUntil = DateTime.UtcNow + (silent ? ShutOut : Rest);
+            host.Said = null;
             _log.LogDebug("Previews: {Host} takes no connection: {Error}", name, ex.GetType().Name);
             throw;
         }
@@ -193,6 +196,10 @@ public sealed class InstantTrickplay(
     {
         public SemaphoreSlim Turns { get; } = new(Connections, Connections);
         public DateTime QuietUntil { get; set; }
+
+        /// <summary>Its answer when it asked for the pause; null when it took no connection.</summary>
+        public HttpStatusCode? Said { get; set; }
+        public bool AskedForPause => Said is not null && QuietUntil > DateTime.UtcNow;
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -332,7 +339,7 @@ public sealed class InstantTrickplay(
     public TrickplayInfo? Describe(BaseItem item) =>
         library.Value.GetLibraryOptions(item).EnableTrickplayImageExtraction ? DescribeIn(item, null) : null;
 
-    /// <summary>The same in a library known to have them on.</summary>
+    /// <summary>The same whether or not the library has them on.</summary>
     private TrickplayInfo? DescribeIn(BaseItem item, Video? title)
     {
         if (
@@ -379,7 +386,7 @@ public sealed class InstantTrickplay(
         if (File.Exists(stream.FileOf(index)))
         {
             _log.LogDebug("Preview {Index}: there already", index);
-            return stream.FileOf(index);
+            return Itself(stream.FileOf(index));
         }
 
         var turn = asker.Arrive();
@@ -423,7 +430,14 @@ public sealed class InstantTrickplay(
 
         var ok = made.IsCompletedSuccessfully && made.Result;
         _log.LogDebug("Preview {Index}: {Result} after {Ms} ms", index, ok ? "made" : "none", watch.ElapsedMilliseconds);
-        return ok ? stream.FileOf(index) : Instead(stream.Near(index, 12));
+        return ok ? Itself(stream.FileOf(index)) : Instead(stream.Near(index, 12));
+    }
+
+    /// <summary>The preview that was asked for: going over the same spot again takes no request.</summary>
+    private string Itself(string made)
+    {
+        request.ReadRequest(ctx => ctx.Response.Headers.CacheControl = "private, max-age=600", default);
+        return made;
     }
 
     /// <summary>A preview from close by: not one to keep for the spot that was asked for.</summary>
@@ -447,7 +461,7 @@ public sealed class InstantTrickplay(
             !Guid.TryParse(source.ETag, out var id)
             || library.Value.GetItemById(id) is not Video row
             || !row.IsStreamRow()
-            || Describe(row) is not { } info
+            || DescribeIn(row, null) is not { } info
         )
             return null;
         try
@@ -473,14 +487,33 @@ public sealed class InstantTrickplay(
         // For as long as it may play, as a playback keeps to the stream it moved on to.
         if (plays && Guid.TryParse(source.Id, out var id) && id == title.Id)
             _rows[(user.Id, id)] = (row, DateTime.UtcNow.AddHours(12));
-        Aside(source.ETag, title, user, (stream, _) => stream.Open());
+        Aside(source.ETag, title, user, (stream, _) => stream.Open(), always: true);
     }
+
+    /// <summary>
+    /// Starts to read a stream's film where ffmpeg will begin; null when its index does not say.
+    /// </summary>
+    /// <param name="second">Where it is told to; null for the beginning.</param>
+    /// <param name="start">Where what is kept of the file's start ends.</param>
+    public ReadAhead? AheadOf(MediaSourceInfo source, double? second, long start) =>
+        Guid.TryParse(source.ETag, out var row) && _streams.TryGetValue(row, out var stream)
+            ? stream.AheadOf(second, start, source.Bitrate ?? 0)
+            : null;
+
+    /// <summary>Names the file a source plays, for what is kept of it; null when that is not known.</summary>
+    public string? FileOf(MediaSourceInfo source) =>
+        Guid.TryParse(source.ETag, out var id) && library.Value.GetItemById(id) is Video row
+            ? PreviewFiles.FileOf(row)
+            : null;
 
     /// <summary>
     /// Does something with a source's stream and its number of previews, when it gets any: not in
     /// the caller's context, and never in its way.
     /// </summary>
-    private void Aside(string? sourceId, BaseItem? title, User? user, Action<Film, int> act)
+    /// <param name="always">
+    /// Also in a library without previews: what is read of the file makes its playback start sooner.
+    /// </param>
+    private void Aside(string? sourceId, BaseItem? title, User? user, Action<Film, int> act, bool always = false)
     {
         using (ExecutionContext.SuppressFlow())
             _ = Task.Run(() =>
@@ -489,7 +522,7 @@ public sealed class InstantTrickplay(
                 {
                     var item = Guid.TryParse(sourceId, out var id) ? library.Value.GetItemById(id) : title;
                     item = item is null ? null : RowOf(item, user);
-                    if (item is Video row && Describe(row) is { } info)
+                    if (item is Video row && (always ? DescribeIn(row, null) : Describe(row)) is { } info)
                         act(Of(row, info), info.ThumbnailCount);
                 }
                 catch (Exception ex)
@@ -530,6 +563,8 @@ public sealed class InstantTrickplay(
                 LinkOf(row)!,
                 () => SmallerVersions(row),
                 folder,
+                PreviewFiles.FileOf(row),
+                row.GelatoData<long?>("videoSize") ?? 0,
                 info.ThumbnailCount * (IntervalMs / 1000d)
             )
         );
@@ -594,6 +629,8 @@ public sealed class InstantTrickplay(
         Uri link,
         Func<List<Uri>> smaller,
         string folder,
+        string? file,
+        long said,
         double runtime
     )
     {
@@ -632,6 +669,18 @@ public sealed class InstantTrickplay(
             return _own?.Index;
         }
 
+        public ReadAhead? AheadOf(double? second, long start, int bitrate)
+        {
+            if (_own is not { Index: MatroskaIndex index, Size: > 0 } own)
+                return null;
+            // ffmpeg goes back three frames for a video whose pictures are out of order.
+            var to = second - (3 / 23d);
+            var from = second is null ? start : index.Pictures.LastOrDefault(p => p.Second <= to).Position;
+            // Some seconds of it: there for the first pieces, and it asks for the rest meanwhile.
+            var count = Math.Min(Math.Clamp(bitrate / 8L * 4, 4 << 20, 40 << 20), own.Size - from);
+            return from < start || count <= 0 ? null : new ReadAhead(owner._http.CreateClient(StreamHosts.ClientName), own.Uri, from, (int)count);
+        }
+
         private readonly Lock _lock = new();
         private readonly Dictionary<string, Asker> _askers = [];
         private readonly LinkedList<int> _ahead = [];
@@ -660,6 +709,9 @@ public sealed class InstantTrickplay(
         /// <summary>A file pictures are taken from: the addon's link, the one behind it, its index.</summary>
         private sealed class Source(Uri link, Uri uri, PictureIndex? index)
         {
+            /// <summary>What was read of the file for its index, and how large all of it is.</summary>
+            public List<(long From, byte[] Bytes)> Read { get; init; } = [];
+            public long Size { get; init; }
             public Uri Link { get; set; } = link;
             public Uri Uri { get; set; } = uri;
             public PictureIndex? Index => index;
@@ -1095,6 +1147,7 @@ public sealed class InstantTrickplay(
                 // The middles of even parts first, then their edges for the ones that were flat.
                 var part = i < Compared ? i + 0.5 : i - Compared + 0.95;
                 var (first, second) = shared[(int)(part / Compared * (shared.Count - 1))];
+                await NoStartAsync().ConfigureAwait(false);
                 var pictures = await Task.WhenAll(
                         PictureAsync(one, a, first, true, true),
                         PictureAsync(other, b, second, true, true)
@@ -1150,25 +1203,36 @@ public sealed class InstantTrickplay(
             if (_open is { } open)
                 return open;
             await _opening.WaitAsync().ConfigureAwait(false);
+            var resting = false;
             try
             {
                 if (_open is { } done)
                     return done;
                 // It just failed: a host that turns requests away is left alone for a while.
                 if (_failed is { } failed && Stopwatch.GetElapsedTime(failed) < Rest)
+                {
+                    resting = true;
                     throw new HttpRequestException("did not open");
+                }
                 Source own;
                 try
                 {
-                    own = await ReadAsync(_link).ConfigureAwait(false);
+                    own = await ReadAsync(_link, file).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+                catch (Exception ex) when (IsWorthRetry(ex))
                 {
-                    own = await ReadAsync(_link).ConfigureAwait(false);
+                    own = await ReadAsync(_link, file).ConfigureAwait(false);
                 }
                 // A debrid service answers with a short clip while it does not have the file.
                 if (own.Index is { Seconds: > 0 } read && read.Seconds < Runtime / 2)
                     throw new HttpRequestException("too short");
+                if (file is not null && own is { Index: not null, Size: > 0 })
+                {
+                    foreach (var (from, bytes) in own.Read)
+                        owner._kept.Keep(file, own.Size, from, bytes);
+                    owner._kept.Trim();
+                }
+                own.Read.Clear();
                 lock (_lock)
                 {
                     own.Link = _link;
@@ -1181,7 +1245,10 @@ public sealed class InstantTrickplay(
             }
             catch
             {
-                _failed = Stopwatch.GetTimestamp();
+                // Not by an attempt during the rest: a playback makes one with every report, and it
+                // would never end.
+                if (!resting)
+                    _failed = Stopwatch.GetTimestamp();
                 lock (_lock)
                     DropAhead();
                 throw;
@@ -1208,6 +1275,13 @@ public sealed class InstantTrickplay(
             }
         }
 
+        /// <summary>Waits while a stream starts: comparing versions is work nobody asked for.</summary>
+        private async Task NoStartAsync()
+        {
+            while (!_closed && !owner._starts.IsEmpty)
+                await Task.Delay(250).ConfigureAwait(false);
+        }
+
         private async Task FindLighterAsync(Source own)
         {
             // Without its index there are no pictures to compare, so nothing to be sure by.
@@ -1219,6 +1293,7 @@ public sealed class InstantTrickplay(
                 {
                     try
                     {
+                        await NoStartAsync().ConfigureAwait(false);
                         var source = await ReadAsync(other).ConfigureAwait(false);
                         // Another cut runs longer or shorter, mostly.
                         var off = Math.Abs((source.Index?.Seconds ?? 0) - index.Seconds);
@@ -1238,6 +1313,9 @@ public sealed class InstantTrickplay(
                     catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
                     {
                         owner._log.LogDebug("Previews: a lighter version does not open");
+                        // The next one is likely on the host that just asked for a pause.
+                        if (!IsWorthRetry(ex))
+                            await Task.Delay(Rest).ConfigureAwait(false);
                     }
                 }
             }
@@ -1247,36 +1325,104 @@ public sealed class InstantTrickplay(
             }
         }
 
-        private async Task<Source> ReadAsync(Uri from)
+        /// <param name="keptAs">The file's name, to take what is kept of it.</param>
+        private async Task<Source> ReadAsync(Uri from, string? keptAs = null)
         {
             var watch = Stopwatch.StartNew();
-            var (head, uri) = await RangeAsync(from, 0, 256 * 1024).ConfigureAwait(false);
-            var index = await PictureIndex
-                .ReadAsync(head, async (at, count) => (await RangeAsync(uri, at, count).ConfigureAwait(false)).Bytes)
-                .ConfigureAwait(false);
+            var uri = from;
+            var size = keptAs is null ? 0 : owner._kept.SizeOf(keptAs) ?? 0;
+            var read = new List<(long From, byte[] Bytes)>();
+            var end = Task.CompletedTask;
+            var head = PartAsync(0, keptAs is null ? 256 * 1024 : KeptBytes.Head);
+            // Most films have their index at the end: asked for together with the start, not after it.
+            if (keptAs is not null && size == 0 && said > KeptBytes.Head + KeptBytes.Tail)
+                end = EndAsync(said - KeptBytes.Tail);
+            var index = await PictureIndex.ReadAsync(await head.ConfigureAwait(false), PartAsync).ConfigureAwait(false);
+            await end.ConfigureAwait(false);
             owner._log.LogDebug(
                 "Previews: opened a stream in {Ms} ms, {Count} full pictures indexed",
                 watch.ElapsedMilliseconds,
                 index?.Pictures.Length ?? 0
             );
-            return new Source(from, uri, index);
+            return new Source(from, uri, index) { Read = read, Size = size };
+
+            async Task EndAsync(long at)
+            {
+                try
+                {
+                    var (bytes, _, whole) = await RangeAsync(from, at, KeptBytes.Tail).ConfigureAwait(false);
+                    // Not what the addon said: where it is in the file is not known to be right.
+                    if (whole == said)
+                    {
+                        lock (read)
+                            read.Add((at, bytes));
+                    }
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
+                {
+                    // Read after the start then.
+                }
+            }
+
+            async Task<byte[]> PartAsync(long at, int count)
+            {
+                var bytes = keptAs is null ? null : owner._kept.Read(keptAs, at, count);
+                if (bytes is not null)
+                    return bytes;
+                if (at > 0 && size == said)
+                    await end.ConfigureAwait(false);
+                lock (read)
+                {
+                    foreach (var part in read)
+                    {
+                        // The end of the file ends the read too.
+                        var to = Math.Min(at + count, size);
+                        if (part.From <= at && at < to && part.From + part.Bytes.Length >= to)
+                            return part.Bytes[(int)(at - part.From)..(int)(to - part.From)];
+                    }
+                }
+                // What little follows an index at the end, ffmpeg asks for too.
+                var rest = size - at - count;
+                var all = keptAs is not null && rest is > 0 and < KeptBytes.Tail ? count + (int)rest : count;
+                (bytes, uri, size) = await RangeAsync(uri, at, all).ConfigureAwait(false);
+                if (keptAs is not null)
+                {
+                    lock (read)
+                        read.Add((at, bytes));
+                }
+                return bytes.Length > count ? bytes[..count] : bytes;
+            }
+        }
+
+        /// <summary>
+        /// Whether to ask the addon's link once more: not after a host asked for a pause, as the
+        /// link can lead back to it, over a connection that is open.
+        /// </summary>
+        private bool IsWorthRetry(Exception ex, Uri? at = null)
+        {
+            if (at is not null && owner._hosts.TryGetValue(at.IdnHost, out var host) && host.AskedForPause)
+                return false;
+            return ex is HttpRequestException { StatusCode: var status }
+                ? status is not (HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
+                : ex is OperationCanceledException;
         }
 
         private async Task<byte[]> FetchAsync(Source source, long at, int count)
         {
             try
             {
-                return (await RangeAsync(source.Uri, at, count).ConfigureAwait(false)).Bytes;
+                (var bytes, source.Uri, _) = await RangeAsync(source.Uri, at, count).ConfigureAwait(false);
+                return bytes;
             }
-            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+            catch (Exception ex) when (IsWorthRetry(ex, source.Uri))
             {
                 // The link behind the addon's one runs out after a while: asked for anew.
-                (var bytes, source.Uri) = await RangeAsync(source.Link, at, count).ConfigureAwait(false);
+                (var bytes, source.Uri, _) = await RangeAsync(source.Link, at, count).ConfigureAwait(false);
                 return bytes;
             }
         }
 
-        private async Task<(byte[] Bytes, Uri Final)> RangeAsync(Uri uri, long at, int count)
+        private async Task<(byte[] Bytes, Uri Final, long Size)> RangeAsync(Uri uri, long at, int count)
         {
             var host = owner._hosts.GetOrAdd(uri.IdnHost, _ => new Host());
             // Waits for its turn here: in the client's own queue the time would count as the host's.
@@ -1284,7 +1430,7 @@ public sealed class InstantTrickplay(
             try
             {
                 if (host.QuietUntil > DateTime.UtcNow)
-                    throw new HttpRequestException("asked for a pause");
+                    throw new HttpRequestException("left alone", inner: null, host.Said);
                 return await ReadRangeAsync(uri, at, count).ConfigureAwait(false);
             }
             finally
@@ -1293,7 +1439,7 @@ public sealed class InstantTrickplay(
             }
         }
 
-        private async Task<(byte[] Bytes, Uri Final)> ReadRangeAsync(Uri uri, long at, int count)
+        private async Task<(byte[] Bytes, Uri Final, long Size)> ReadRangeAsync(Uri uri, long at, int count)
         {
             // A node of a debrid service that hangs is left soon: the next link is on another one.
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
@@ -1305,15 +1451,22 @@ public sealed class InstantTrickplay(
                 .ConfigureAwait(false);
             // A host that ignores the range would send the whole film.
             if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
-                owner._hosts.GetOrAdd((response.RequestMessage?.RequestUri ?? uri).IdnHost, _ => new Host()).QuietUntil =
-                    DateTime.UtcNow + Rest;
+            {
+                var host = owner._hosts.GetOrAdd((response.RequestMessage?.RequestUri ?? uri).IdnHost, _ => new Host());
+                host.QuietUntil = DateTime.UtcNow + Rest;
+                host.Said = response.StatusCode;
+            }
             if (response.StatusCode != HttpStatusCode.PartialContent)
                 throw new HttpRequestException("no range", inner: null, response.StatusCode);
             if (response.Content.Headers.ContentLength is not { } length || length > count)
                 throw new HttpRequestException("more than asked for");
             cts.CancelAfter(TimeSpan.FromSeconds(15));
             var bytes = await response.Content.ReadAsByteArrayAsync(cts.Token).ConfigureAwait(false);
-            return (bytes, response.RequestMessage?.RequestUri ?? uri);
+            return (
+                bytes,
+                response.RequestMessage?.RequestUri ?? uri,
+                response.Content.Headers.ContentRange?.Length ?? 0
+            );
         }
 
         private async Task<byte[]?> DecodeAsync(string[] input, byte[] stdin, bool hdr, bool grey, bool ahead)

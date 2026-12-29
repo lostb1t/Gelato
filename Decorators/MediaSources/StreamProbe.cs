@@ -230,6 +230,20 @@ internal sealed class StreamProbe(
         });
     }
 
+    /// <summary>Not when somebody set how much of a file is analysed themselves.</summary>
+    internal static bool AnalysesByDefault =>
+        GelatoPlugin.Instance?.Configuration.FFmpegAnalyzeDuration
+        == new Config.PluginConfiguration().FFmpegAnalyzeDuration;
+
+    /// <summary>By its name: a file whose header does not (TS) has to be searched for them.</summary>
+    private static bool ListsItsTracks(Video owner, string streamUrl)
+    {
+        var name = owner.GelatoData<string>("filename");
+        if (string.IsNullOrEmpty(name))
+            name = StreamLinks.AsHttpUri(streamUrl)?.AbsolutePath;
+        return Path.GetExtension(name)?.ToLowerInvariant() is ".mkv" or ".webm" or ".mp4" or ".m4v";
+    }
+
     /// <summary>
     /// Reads the stream's tracks and runtime into the row. False when the stream could not be
     /// read: the row then still has what it had before, RemuxDB's details for one.
@@ -255,6 +269,7 @@ internal sealed class StreamProbe(
         // file held the click that long. The searches inside the probe find nothing, and the
         // download runs in the background once the probe is done.
         SubtitleManagerDecorator.Probing.Value = true;
+        MediaEncoderProxy.Shortly.Value = ListsItsTracks(owner, streamUrl) && AnalysesByDefault;
         var probed = false;
         var answered = true;
         try
@@ -326,6 +341,7 @@ internal sealed class StreamProbe(
         finally
         {
             SubtitleManagerDecorator.Probing.Value = false;
+            MediaEncoderProxy.Shortly.Value = false;
             owner.Path = origPath;
             owner.IsShortcut = origShortcut;
             try
