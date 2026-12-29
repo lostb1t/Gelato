@@ -87,13 +87,29 @@ internal sealed class PreProbes(
     /// <summary>A pre-probe that has not started: it waits out its delay or for a slot.</summary>
     private sealed record PendingPreProbe(Guid Title, CancellationTokenSource Left);
 
-    // One per user: the next version of the title replaces it, so flicking through the versions
-    // probes the one that is stopped on, and so does the next title's page. Pages the user had
-    // left kept their place in the queue, and the page open now was prepared after all of them.
+    // One per user and kind, a source that still needs its probe or one that has it: the next
+    // version of the title replaces it, so flicking through the versions probes the one that is
+    // stopped on, and so does the next title's page. Pages the user had left kept their place in
+    // the queue, and the page open now was prepared after all of them.
+    // Two kinds, as a reloaded web client asks for the title played before once more, right after
+    // the open page's: that one is probed, and ended the preparation of the page that was not.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
-        Guid,
+        (Guid User, bool Probed),
         PendingPreProbe
     > _pendingPreProbe = new();
+
+    /// <summary>Ends the user's waiting pre-probe of that kind when its title is, or is not, this one.</summary>
+    private void EndPending((Guid User, bool Probed) place, Guid title, bool same)
+    {
+        if (
+            _pendingPreProbe.TryGetValue(place, out var left)
+            && left.Title == title == same
+            && _pendingPreProbe.TryRemove(new(place, left))
+        )
+        {
+            left.Left.Cancel();
+        }
+    }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task> _preProbing =
         new();
@@ -105,14 +121,8 @@ internal sealed class PreProbes(
     {
         // Also when nothing is probed for this page: the other title's page was left either way.
         var title = (item as Video)?.PrimaryVersionId ?? item.Id;
-        if (
-            _pendingPreProbe.TryGetValue(user.Id, out var left)
-            && left.Title != title
-            && _pendingPreProbe.TryRemove(new(user.Id, left))
-        )
-        {
-            left.Left.Cancel();
-        }
+        var place = (User: user.Id, Probed: !PlaybackPreparation.NeedsProbe(source));
+        EndPending(place, title, same: false);
 
         if (
             !GelatoPlugin.Instance!.GetConfig(user.Id).PreProbe
@@ -128,6 +138,9 @@ internal sealed class PreProbes(
             return;
         }
 
+        // Another version of this title, of the other kind, was passed on the way.
+        EndPending((user.Id, !place.Probed), title, same: true);
+
         // Kept now: the page's answer hides the link from the client in this very source.
         var link = source.Path;
 
@@ -136,7 +149,7 @@ internal sealed class PreProbes(
         // Never disposed: the next page may cancel it at any moment, and it holds no timer.
         var pending = new PendingPreProbe(title, new CancellationTokenSource());
         _pendingPreProbe.AddOrUpdate(
-            user.Id,
+            place,
             pending,
             (_, previous) =>
             {
@@ -152,7 +165,7 @@ internal sealed class PreProbes(
                 try
                 {
                     await Task.Delay(PreProbeDelay, pending.Left.Token).ConfigureAwait(false);
-                    await PreProbeAsync(item, source, link, user, pending).ConfigureAwait(false);
+                    await PreProbeAsync(item, source, link, user, pending, place).ConfigureAwait(false);
                     // After the probe, not next to it: one reader of the file at a time.
                     decorator.Previews.Prepare(source, user, item, false);
                 }
@@ -167,7 +180,7 @@ internal sealed class PreProbes(
                 }
                 finally
                 {
-                    _pendingPreProbe.TryRemove(new(user.Id, pending));
+                    _pendingPreProbe.TryRemove(new(place, pending));
                 }
             });
         }
@@ -181,12 +194,14 @@ internal sealed class PreProbes(
     /// The page's place in the queue, which the user's next page ends until a slot is taken; null
     /// for the next episode, which no page is open for.
     /// </param>
+    /// <param name="place">Where <paramref name="pending"/> waits.</param>
     private async Task PreProbeAsync(
         BaseItem item,
         MediaSourceInfo source,
         string? link,
         User user,
-        PendingPreProbe? pending
+        PendingPreProbe? pending,
+        (Guid User, bool Probed) place = default
     )
     {
         var key = PreProbeKey(source);
@@ -212,7 +227,7 @@ internal sealed class PreProbes(
             .ConfigureAwait(false);
 
         // From here on it runs, and no page ends it. One that did just before has taken the entry.
-        if (pending is not null && !_pendingPreProbe.TryRemove(new(user.Id, pending)))
+        if (pending is not null && !_pendingPreProbe.TryRemove(new(place, pending)))
         {
             _preProbeSlots.Release();
             throw new OperationCanceledException();
