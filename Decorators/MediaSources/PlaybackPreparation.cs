@@ -362,6 +362,29 @@ internal sealed class PlaybackPreparation(
         // A pre-probe that starts while this playback probes sees it and stays out.
         var probeKey = PreProbes.PreProbeKey(selected);
         using var claim = needsProbe && !preProbe ? decorator.PreProbes.ClaimProbe(probeKey) : null;
+
+        // Another playback started to probe the source since the look above: what it finds may be
+        // all this one needs.
+        if (
+            needsProbe
+            && !preProbe
+            && claim is null
+            && decorator.PreProbes.Running.TryGetValue(probeKey, out var probing)
+        )
+        {
+            await probing.WaitAsync(ct).ConfigureAwait(false);
+            return await GetPlaybackMediaSourcesCore(
+                    item,
+                    user,
+                    allowMediaProbe,
+                    enablePathSubstitution,
+                    requestedSourceId,
+                    false,
+                    ct
+                )
+                .ConfigureAwait(false);
+        }
+
         if (needsProbe)
         {
             var libraryOptions = _libraryManager.GetLibraryOptions(owner);
