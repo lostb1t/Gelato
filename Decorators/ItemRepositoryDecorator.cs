@@ -230,8 +230,7 @@ public sealed class GelatoItemRepository(
         if (!isListingIntent)
             return filter;
 
-        var filterUnreleased = GelatoPlugin.Instance!.Configuration.FilterUnreleased;
-        var bufferDays = GelatoPlugin.Instance.Configuration.FilterUnreleasedBufferDays;
+        var bufferDays = GelatoPlugin.Instance!.Configuration.FilterUnreleasedBufferDays;
         var hasIncludeTypes = includeTypes.Length != 0;
         var isStreamTagQuery = filter.Tags.Contains(
             GelatoManager.StreamTag,
@@ -266,15 +265,25 @@ public sealed class GelatoItemRepository(
         // drops the episodes of a series the filter hides.
         if (
             filter.MaxPremiereDate is not null
-            || !filterUnreleased
             || _http.ReadRequest(ctx => ctx.IsUpcomingEpisodes(), false)
         )
             return filter;
 
         var isPremiereFilteredQuery =
             !hasIncludeTypes || includeTypes.Intersect(PremiereFilterMediaKinds).Any();
-        if (!isPremiereFilteredQuery)
-            return filter;
+        if (isPremiereFilteredQuery)
+            ExcludeUnreleased(filter);
+
+        return filter;
+    }
+
+    /// <summary>
+    /// Leaves the unreleased Gelato items out of a listing while the filter is on.
+    /// </summary>
+    private void ExcludeUnreleased(InternalItemsQuery filter)
+    {
+        if (GelatoPlugin.Instance?.Configuration is not { FilterUnreleased: true } config)
+            return;
 
         // Gelato items carry their release in EndDate (digital for movies, premiere for
         // series/episodes; sentinel 9999 = no release date known). Setting MaxEndDate on the query
@@ -285,11 +294,9 @@ public sealed class GelatoItemRepository(
         // StremioMeta.IsReleased reads it for the addon search. Adding the days to the cutoff
         // instead of subtracting them listed items that many days *before* their release: a buffer
         // of 120 put a film premiering in 89 days into the library.
-        var unreleased = GetUnreleasedGelatoIds(ReleaseCutoff(bufferDays));
+        var unreleased = GetUnreleasedGelatoIds(ReleaseCutoff(config.FilterUnreleasedBufferDays));
         if (unreleased.Length > 0)
             filter.ExcludeItemIds = [.. filter.ExcludeItemIds, .. unreleased];
-
-        return filter;
     }
 
     /// <summary>
@@ -500,6 +507,11 @@ public sealed class GelatoItemRepository(
     )
     {
         ExcludePending(filter);
+        // The limit is applied in this query: titles dropped from its answer
+        // (HiddenListingFilter) left the row short, or empty after an import of upcoming titles.
+        // The shows' row is chosen from episodes, whose own dates the set goes by.
+        if (_http.ReadRequest(ctx => ctx.IsApiListing() || ctx.IsHomeScreenSectionListing(), false))
+            ExcludeUnreleased(filter);
         if (!MayHoldManyVersions(filter))
             return inner.GetLatestItemList(filter, collectionType);
 

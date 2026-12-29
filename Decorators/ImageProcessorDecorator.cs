@@ -1,6 +1,7 @@
 using Gelato.Services;
 using Jellyfin.Database.Implementations.Entities;
 using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Extensions;
 using MediaBrowser.Controller.Drawing;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -26,6 +27,9 @@ public sealed class ImageProcessorDecorator(
     // hours — the still usually appears within days — a transient one only for minutes.
     private static readonly TimeSpan PermanentFailureTtl = TimeSpan.FromHours(6);
     private static readonly TimeSpan TransientFailureTtl = TimeSpan.FromMinutes(5);
+
+    // One download per placeholder at a time.
+    private readonly KeyLock _downloads = new();
 
     /// <summary>
     /// Whether the URL failed recently and should not be fetched again yet.
@@ -77,81 +81,104 @@ public sealed class ImageProcessorDecorator(
     )
     {
         var imagePath = options.Image?.Path;
-        if (imagePath is not null && options.Item is not null)
+        if (imagePath is not null && options.Item is not null && IsEmpty(imagePath))
         {
-            var fi = new FileInfo(imagePath);
-            if (!fi.Exists || fi.Length == 0)
-            {
-                var urlFile = ResolveUrlFile(imagePath, options);
-                if (urlFile is not null)
-                {
-                    var url = (await File.ReadAllTextAsync(urlFile).ConfigureAwait(false)).Trim();
-                    if (IsKnownDead(cache, url))
-                    {
-                        log.LogDebug(
-                            "ImageProcessor: {Url} failed recently, not fetching it again for {Id}",
-                            Redact.Url(url),
-                            options.Item.Id
-                        );
-                        throw NotFound(options);
-                    }
-
-                    try
-                    {
-                        await providerManager.Value
-                            .SaveImageDirect(
-                                options.Item,
-                                url,
-                                options.Image!.Type,
-                                options.ImageIndex,
-                                CancellationToken.None
-                            )
-                            .ConfigureAwait(false);
-                        // Re-read the image info — Jellyfin may have saved to a different path.
-                        var fresh = options.Item.GetImageInfo(options.Image.Type, options.ImageIndex);
-                        if (fresh is not null)
-                            options.Image = fresh;
-                        // Persist the updated path to the DB so future loads use the real file.
-                        await libraryManager.Value
-                            .UpdateImagesAsync(options.Item)
-                            .ConfigureAwait(false);
-                        log.LogDebug(
-                            "ImageProcessor: resolved image for {Id} type={Type} from {Url}",
-                            options.Item.Id,
-                            options.Image.Type,
-                            Redact.Url(url)
-                        );
-                        cache.Remove(GelatoCache.Images, url);
-                    }
-                    catch (Exception ex)
-                    {
-                        log.LogWarning(
-                            ex,
-                            "ImageProcessor: download failed for {Id} from {Url}",
-                            options.Item.Id,
-                            Redact.Url(url)
-                        );
-                        RememberFailure(cache, url, ex);
-                    }
-                }
-                else
-                {
-                    log.LogWarning(
-                        "ImageProcessor: no .url sidecar for {Path} — skipping (metadata refresh needed)",
-                        imagePath
-                    );
-                }
-
-                // Whatever happened above, an image of zero bytes is not an image: served as it
-                // is, the endpoint answers 200 and the client draws an empty card instead of its
-                // own placeholder, because it cannot tell the two apart.
-                var current = new FileInfo(options.Image!.Path);
-                if (!current.Exists || current.Length == 0)
-                    throw NotFound(options);
-            }
+            // A client asks for one picture in several sizes, and several clients for the same
+            // home screen: the first request fetches and saves it, the others wait for that file.
+            await _downloads
+                .RunQueuedAsync(imagePath.GetMD5(), _ => FillPlaceholder(options, imagePath))
+                .ConfigureAwait(false);
         }
 
         return await inner.ProcessImage(options).ConfigureAwait(false);
+    }
+
+    private static bool IsEmpty(string path)
+    {
+        var file = new FileInfo(path);
+        return !file.Exists || file.Length == 0;
+    }
+
+    // Downloads the image behind an empty placeholder and points the options at the file.
+    private async Task FillPlaceholder(ImageProcessingOptions options, string imagePath)
+    {
+        // The request before this one may have saved it, under another path and on another
+        // instance of the item.
+        var saved = (libraryManager.Value.GetItemById(options.Item!.Id) ?? options.Item).GetImageInfo(
+            options.Image!.Type,
+            options.ImageIndex
+        );
+        if (saved is not null && !IsEmpty(saved.Path))
+        {
+            options.Image = saved;
+            return;
+        }
+
+        var urlFile = ResolveUrlFile(imagePath, options);
+        if (urlFile is not null)
+        {
+            var url = (await File.ReadAllTextAsync(urlFile).ConfigureAwait(false)).Trim();
+            if (IsKnownDead(cache, url))
+            {
+                log.LogDebug(
+                    "ImageProcessor: {Url} failed recently, not fetching it again for {Id}",
+                    Redact.Url(url),
+                    options.Item.Id
+                );
+                throw NotFound(options);
+            }
+
+            try
+            {
+                await providerManager.Value
+                    .SaveImageDirect(
+                        options.Item,
+                        url,
+                        options.Image!.Type,
+                        options.ImageIndex,
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+                // Re-read the image info — Jellyfin may have saved to a different path.
+                var fresh = options.Item.GetImageInfo(options.Image.Type, options.ImageIndex);
+                if (fresh is not null)
+                    options.Image = fresh;
+                // Persist the updated path to the DB so future loads use the real file.
+                await libraryManager.Value
+                    .UpdateImagesAsync(options.Item)
+                    .ConfigureAwait(false);
+                log.LogDebug(
+                    "ImageProcessor: resolved image for {Id} type={Type} from {Url}",
+                    options.Item.Id,
+                    options.Image.Type,
+                    Redact.Url(url)
+                );
+                cache.Remove(GelatoCache.Images, url);
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(
+                    ex,
+                    "ImageProcessor: download failed for {Id} from {Url}",
+                    options.Item.Id,
+                    Redact.Url(url)
+                );
+                RememberFailure(cache, url, ex);
+            }
+        }
+        else
+        {
+            log.LogWarning(
+                "ImageProcessor: no .url sidecar for {Path} — skipping (metadata refresh needed)",
+                imagePath
+            );
+        }
+
+        // Whatever happened above, an image of zero bytes is not an image: served as it
+        // is, the endpoint answers 200 and the client draws an empty card instead of its
+        // own placeholder, because it cannot tell the two apart.
+        if (IsEmpty(options.Image!.Path))
+            throw NotFound(options);
     }
 
     private static FileNotFoundException NotFound(ImageProcessingOptions options) =>
