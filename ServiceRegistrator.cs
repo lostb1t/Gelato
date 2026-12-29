@@ -52,6 +52,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<MediaSegmentFilter>();
         services.AddSingleton<ShortPiecesFilter>();
         services.AddSingleton<ResumeStartFilter>();
+        services.AddSingleton<SlowSubtitleFilter>();
         services.AddSingleton<LibraryStructureFilter>();
         services.AddSingleton<SyncPlayFilter>();
         services.AddSingleton<ItemEditLocks>();
@@ -96,6 +97,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<IHostedService, ParkedItemAdoption>();
         services.AddSingleton<IHostedService, VersionLinkRepair>();
         services.AddSingleton<SubtitleProvider>();
+        services.AddSingleton<AddonSubtitles>();
         services.AddSingleton<ISubtitleProvider>(sp => sp.GetRequiredService<SubtitleProvider>());
         services.AddSingleton(sp => new Lazy<SubtitleProvider>(
             sp.GetRequiredService<SubtitleProvider>
@@ -227,6 +229,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             o.Filters.AddService<MediaSegmentFilter>();
             o.Filters.AddService<ShortPiecesFilter>();
             o.Filters.AddService<ResumeStartFilter>();
+            o.Filters.AddService<SlowSubtitleFilter>();
             o.Filters.AddService<LibraryStructureFilter>();
             o.Filters.AddService<SyncPlayFilter>();
             o.Filters.AddService<ItemEditFilter>();

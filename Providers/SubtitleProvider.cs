@@ -252,7 +252,7 @@ namespace Gelato.Providers
                 : Path.GetFileName(mediaPath);
         }
 
-        private static StremioMediaType MediaType(SubtitleSearchRequest request) =>
+        internal static StremioMediaType MediaType(SubtitleSearchRequest request) =>
             request.ContentType == VideoContentType.Episode
                 ? StremioMediaType.Series
                 : StremioMediaType.Movie;
@@ -302,6 +302,8 @@ namespace Gelato.Providers
                 throw new IOException($"Failed to download subtitles: {resp.StatusCode}");
             }
 
+            // No subtitle is that large: an endless answer would fill the memory.
+            await resp.Content.LoadIntoBufferAsync(32 * 1024 * 1024, cancellationToken);
             var ms = new MemoryStream();
             await (await resp.Content.ReadAsStreamAsync(cancellationToken)).CopyToAsync(
                 ms,

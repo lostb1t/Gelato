@@ -77,7 +77,7 @@ public sealed class PreviewFiles(
     /// The file a stream plays rather than its link: the addon hands out new links to the same
     /// file, and its previews stay right.
     /// </summary>
-    private static string KeyOf(Video row)
+    internal static string KeyOf(Video row)
     {
         var file =
             row.GelatoData<string>("filename") is { Length: > 0 } name

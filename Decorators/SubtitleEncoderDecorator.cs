@@ -9,7 +9,7 @@ using MediaBrowser.Model.MediaInfo;
 namespace Gelato.Decorators;
 
 /// <summary>
-/// Gives a stream's embedded subtitle out by its lines' places in the file.
+/// Gives a stream's embedded subtitle out by its lines' places in the file, or the addon's in its place.
 /// </summary>
 /// <remarks>
 /// Jellyfin extracts every subtitle of a file before it answers for one, and reads the whole film for that:
@@ -18,7 +18,8 @@ namespace Gelato.Decorators;
 public sealed class SubtitleEncoderDecorator(
     ISubtitleEncoder inner,
     Lazy<IMediaSourceManager> sources,
-    InstantTrickplay previews
+    InstantTrickplay previews,
+    AddonSubtitles addon
 ) : ISubtitleEncoder
 {
     /// <summary>
@@ -112,6 +113,11 @@ public sealed class SubtitleEncoderDecorator(
         )
             return null;
         var number = EncodingHelper.FindIndex(source.MediaStreams, stream);
-        return number < 0 ? null : await previews.SubtitleAsync(source, number).WaitAsync(ct).ConfigureAwait(false);
+        if (number < 0)
+            return null;
+        if (await previews.SubtitleAsync(source, number).WaitAsync(ct).ConfigureAwait(false) is { } read)
+            return read;
+        // As SlowSubtitleFilter offered it. The addon's are of the whole film, not of its signs.
+        return stream.IsForced ? null : await addon.FileAsync(source, stream.Language).WaitAsync(ct).ConfigureAwait(false);
     }
 }

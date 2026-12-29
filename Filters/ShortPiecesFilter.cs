@@ -62,12 +62,7 @@ public sealed class ShortPiecesFilter(InstantTrickplay previews) : IAsyncActionF
         if (Apple.Any(a => agent.Contains(a, StringComparison.OrdinalIgnoreCase)))
             return;
 
-        // A client that names no version gets them all, and plays the one with the item's id.
-        var named = ctx.HttpContext.Items.TryGetValue("MediaSourceId", out var id) ? id as string : null;
-        var plays =
-            answer.MediaSources.FirstOrDefault(s => SameId(s.Id, named))
-            ?? answer.MediaSources.FirstOrDefault(s => SameId(s.Id, ctx.HttpContext.GetRouteValue("itemId") as string))
-            ?? answer.MediaSources.FirstOrDefault();
+        var plays = PlayingOf(ctx, answer);
 
         foreach (var source in answer.MediaSources)
         {
@@ -81,6 +76,18 @@ public sealed class ShortPiecesFilter(InstantTrickplay previews) : IAsyncActionF
             )
                 source.TranscodingUrl = $"{url}&SegmentLength={seconds}";
         }
+    }
+
+    /// <summary>
+    /// The version that is about to play: a client that names none gets them all, and plays the one
+    /// with the item's id.
+    /// </summary>
+    internal static MediaSourceInfo? PlayingOf(ActionExecutingContext ctx, PlaybackInfoResponse answer)
+    {
+        var named = ctx.HttpContext.Items.TryGetValue("MediaSourceId", out var id) ? id as string : null;
+        return answer.MediaSources.FirstOrDefault(s => SameId(s.Id, named))
+            ?? answer.MediaSources.FirstOrDefault(s => SameId(s.Id, ctx.HttpContext.GetRouteValue("itemId") as string))
+            ?? answer.MediaSources.FirstOrDefault();
     }
 
     private static bool SameId(string? a, string? b) =>
