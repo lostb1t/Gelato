@@ -79,6 +79,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<StreamSyncLog>();
         services.AddSingleton<PreviewFiles>();
         services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<PreviewFiles>());
+        services.AddSingleton<KeptBytes>();
         services.AddSingleton<InstantTrickplay>();
         services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<InstantTrickplay>());
         services.AddSingleton<HealthService>();
@@ -172,6 +173,9 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services
             .DecorateSingle<IDtoService, DtoServiceDecorator>()
             .DecorateSingle<IMediaSourceManager, MediaSourceManagerDecorator>()
+            .DecorateSingle<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>(
+                (_, inner) => MediaEncoderProxy.Around(inner)
+            )
             .DecorateSingle<MediaBrowser.Controller.MediaEncoding.ITranscodeManager, TranscodeManagerDecorator>()
             .DecorateSingle<ISimilarItemsManager, SimilarItemsManagerDecorator>()
             .DecorateSingle<ICollectionManager, CollectionManagerDecorator>()
@@ -315,7 +319,16 @@ public static class ServiceCollectionDecorationExtensions
     public static IServiceCollection DecorateSingle<TService, TDecorator>(
         this IServiceCollection services
     )
-        where TDecorator : class, TService
+        where TDecorator : class, TService =>
+        services.DecorateSingle<TService>(
+            (sp, inner) => ActivatorUtilities.CreateInstance<TDecorator>(sp, inner)
+        );
+
+    public static IServiceCollection DecorateSingle<TService>(
+        this IServiceCollection services,
+        Func<IServiceProvider, TService, TService> decorate
+    )
+        where TService : notnull
     {
         var original = services.LastOrDefault(sd => sd.ServiceType == typeof(TService));
         if (original is null)
@@ -329,7 +342,7 @@ public static class ServiceCollectionDecorationExtensions
                 sp =>
                 {
                     var inner = (TService)BuildInner(sp, original);
-                    return ActivatorUtilities.CreateInstance<TDecorator>(sp, inner);
+                    return decorate(sp, inner);
                 },
                 original.Lifetime
             )

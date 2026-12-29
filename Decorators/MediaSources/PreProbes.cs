@@ -84,11 +84,15 @@ internal sealed class PreProbes(
     // Pre-probes running at once. A playback is never held up by this: it probes on its own.
     private readonly SemaphoreSlim _preProbeSlots = new(2);
 
-    // The pre-probe waiting out its delay, per user and title: the next version of the title
-    // replaces it, so flicking through the versions probes the one that is stopped on.
+    /// <summary>A pre-probe that has not started: it waits out its delay or for a slot.</summary>
+    private sealed record PendingPreProbe(Guid Title, CancellationTokenSource Left);
+
+    // One per user: the next version of the title replaces it, so flicking through the versions
+    // probes the one that is stopped on, and so does the next title's page. Pages the user had
+    // left kept their place in the queue, and the page open now was prepared after all of them.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
-        string,
-        CancellationTokenSource
+        Guid,
+        PendingPreProbe
     > _pendingPreProbe = new();
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task> _preProbing =
@@ -99,6 +103,17 @@ internal sealed class PreProbes(
 
     internal void SchedulePreProbe(BaseItem item, MediaSourceInfo source, User user)
     {
+        // Also when nothing is probed for this page: the other title's page was left either way.
+        var title = (item as Video)?.PrimaryVersionId ?? item.Id;
+        if (
+            _pendingPreProbe.TryGetValue(user.Id, out var left)
+            && left.Title != title
+            && _pendingPreProbe.TryRemove(new(user.Id, left))
+        )
+        {
+            left.Left.Cancel();
+        }
+
         if (
             !GelatoPlugin.Instance!.GetConfig(user.Id).PreProbe
             || item.GetBaseItemKind() is not (BaseItemKind.Movie or BaseItemKind.Episode)
@@ -118,14 +133,14 @@ internal sealed class PreProbes(
 
         // Not in the request's context: the request is over when this runs, and the source list it
         // builds must not see it as a page visit again.
-        var pending = new CancellationTokenSource();
-        var pendingKey = $"{user.Id}:{(item as Video)?.PrimaryVersionId ?? item.Id}";
+        // Never disposed: the next page may cancel it at any moment, and it holds no timer.
+        var pending = new PendingPreProbe(title, new CancellationTokenSource());
         _pendingPreProbe.AddOrUpdate(
-            pendingKey,
+            user.Id,
             pending,
             (_, previous) =>
             {
-                previous.Cancel();
+                previous.Left.Cancel();
                 return pending;
             }
         );
@@ -136,21 +151,23 @@ internal sealed class PreProbes(
             {
                 try
                 {
-                    await Task.Delay(PreProbeDelay, pending.Token).ConfigureAwait(false);
-                    _pendingPreProbe.TryRemove(
-                        new KeyValuePair<string, CancellationTokenSource>(pendingKey, pending)
-                    );
-                    await PreProbeAsync(item, source, link, user).ConfigureAwait(false);
+                    await Task.Delay(PreProbeDelay, pending.Left.Token).ConfigureAwait(false);
+                    await PreProbeAsync(item, source, link, user, pending).ConfigureAwait(false);
                     // After the probe, not next to it: one reader of the file at a time.
                     decorator.Previews.Prepare(source, user, item, false);
                 }
                 catch (OperationCanceledException)
                 {
                     // Another page or version took its place.
+                    _log.LogDebug(
+                        "Pre-probe of {Id} source {Source} dropped: its page was left",
+                        item.Id,
+                        source.Id
+                    );
                 }
                 finally
                 {
-                    pending.Dispose();
+                    _pendingPreProbe.TryRemove(new(user.Id, pending));
                 }
             });
         }
@@ -160,7 +177,17 @@ internal sealed class PreProbes(
     /// Prepares the source for playback as a playback request would: probes it when it needs one
     /// and looks its segments up. Does nothing for a source already being prepared.
     /// </summary>
-    private async Task PreProbeAsync(BaseItem item, MediaSourceInfo source, string? link, User user)
+    /// <param name="pending">
+    /// The page's place in the queue, which the user's next page ends until a slot is taken; null
+    /// for the next episode, which no page is open for.
+    /// </param>
+    private async Task PreProbeAsync(
+        BaseItem item,
+        MediaSourceInfo source,
+        string? link,
+        User user,
+        PendingPreProbe? pending
+    )
     {
         var key = PreProbeKey(source);
         if (PreProbeFailedRecently(key) || PreparedForPlaybackRecently(key))
@@ -180,7 +207,16 @@ internal sealed class PreProbes(
 
         // Registered only once running: a playback waits for a pre-probe under way, not for one
         // queued behind the others.
-        await _preProbeSlots.WaitAsync().ConfigureAwait(false);
+        await _preProbeSlots
+            .WaitAsync(pending?.Left.Token ?? CancellationToken.None)
+            .ConfigureAwait(false);
+
+        // From here on it runs, and no page ends it. One that did just before has taken the entry.
+        if (pending is not null && !_pendingPreProbe.TryRemove(new(user.Id, pending)))
+        {
+            _preProbeSlots.Release();
+            throw new OperationCanceledException();
+        }
 
         // Switched off while this waited for its delay or a slot.
         if (!GelatoPlugin.Instance!.GetConfig(user.Id).PreProbe)
@@ -356,7 +392,7 @@ internal sealed class PreProbes(
             && !IsPlaceholder(sources[0])
             && !StreamLinks.IsOnStreamingServer(sources[0].Path)
         )
-            await PreProbeAsync(item, sources[0], sources[0].Path, user).ConfigureAwait(false);
+            await PreProbeAsync(item, sources[0], sources[0].Path, user, null).ConfigureAwait(false);
     }
 
     /// <summary>

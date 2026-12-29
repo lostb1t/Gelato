@@ -62,6 +62,14 @@ public sealed class PreviewFiles(
         }
     }
 
+    /// <summary>
+    /// Names the file a stream plays; null when the addon does not say which one it is, only its link.
+    /// </summary>
+    public static string? FileOf(Video row) =>
+        row.GelatoData<string>("filename") is { Length: > 0 } && row.GelatoData<long?>("videoSize") is > 0
+            ? KeyOf(row)
+            : null;
+
     private string FolderOf(Guid title) =>
         Path.Combine(Root, title.ToString("N", CultureInfo.InvariantCulture));
 

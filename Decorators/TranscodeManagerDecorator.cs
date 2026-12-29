@@ -1,14 +1,17 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using Gelato.Services;
+using MediaBrowser.Common;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Streaming;
+using MediaBrowser.Model.Dto;
 using Microsoft.Extensions.Logging;
 
 namespace Gelato.Decorators;
 
 /// <summary>
 /// Ends a device's last stream when it starts the next one, and corrects how ffmpeg jumps in one.
-/// Previews made ahead wait for it to play.
+/// Previews made ahead wait for it to play, and what is kept of its file is read from here.
 /// </summary>
 /// <remarks>
 /// A player that is closed or gives up does not always tell Jellyfin, which then lets its ffmpeg go
@@ -22,18 +25,29 @@ namespace Gelato.Decorators;
 public sealed class TranscodeManagerDecorator(
     ITranscodeManager inner,
     InstantTrickplay previews,
+    KeptBytes kept,
     ILogger<TranscodeManagerDecorator> log
 ) : ITranscodeManager, IDisposable
 {
     // The playback each device last had a stream remuxed or transcoded for.
     private readonly ConcurrentDictionary<string, string> _last = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// ffmpeg looks for the key that ends it as often as it says how far it is, by itself every half
+    /// second. At a jump Jellyfin waits for the last one to end before it starts the next: a copied
+    /// film took 0.4 s for that, and takes 0.03 so.
+    /// </summary>
+    private const string EndsSoon = "-stats_period 0.1 ";
+
+    // What each stream's ffmpeg was given to open, and when, by its output.
+    private readonly ConcurrentDictionary<string, (string Address, DateTime At)> _addresses = new(StringComparer.Ordinal);
+
     // The playbacks ended here, and the devices one of which came back, each with when.
     private readonly ConcurrentDictionary<string, DateTime> _ended = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTime> _several = new(StringComparer.OrdinalIgnoreCase);
     private static readonly TimeSpan Remembered = TimeSpan.FromHours(6);
 
-    public Task<TranscodingJob> StartFfMpeg(
+    public async Task<TranscodingJob> StartFfMpeg(
         StreamState state,
         string outputPath,
         string commandLineArguments,
@@ -49,20 +63,127 @@ public sealed class TranscodeManagerDecorator(
         if (hls && state.Request is { DeviceId: { Length: > 0 } device, PlaySessionId: { Length: > 0 } session })
             EndLast(device, session, stream);
 
+        string? address = null;
+        var atHost = commandLineArguments;
         if (hls && stream)
         {
-            commandLineArguments = WithSoundFromTheStart(commandLineArguments);
+            commandLineArguments = EndsSoon + WithSoundFromTheStart(commandLineArguments);
+            atHost = commandLineArguments;
+            (commandLineArguments, address) = WithKept(commandLineArguments, state.MediaSource!);
             previews.StreamStarts(outputPath);
+            WithdrawOld(outputPath);
+            if (address is not null)
+                _addresses[outputPath] = (address, DateTime.UtcNow);
         }
 
-        return inner.StartFfMpeg(
-            state,
-            outputPath,
-            commandLineArguments,
-            userId,
-            transcodingJobType,
-            cancellationTokenSource,
-            workingDirectory
+        try
+        {
+            if (address is null)
+                return await AtHostAsync(cancellationTokenSource).ConfigureAwait(false);
+            var job = await StartAsync(commandLineArguments, cancellationTokenSource).ConfigureAwait(false);
+            if (!kept.Refused(address))
+                return job;
+            // With what is kept it opens a film whose link ran out too, and ends with an empty piece
+            // and no error: the player has to hear of one.
+            for (var i = 0; !job.HasExited && i < 50; i++)
+                await Task.Delay(10).ConfigureAwait(false);
+            if (!await ClearAsync(state, outputPath, transcodingJobType, true).ConfigureAwait(false))
+                return job;
+            kept.Withdraw(address);
+        }
+        catch (Exception ex) when (ex is FfmpegException && address is not null)
+        {
+            // Ended for a jump, or by its player: nobody waits for it.
+            if (!kept.Offers(address) || !await ClearAsync(state, outputPath, transcodingJobType, false).ConfigureAwait(false))
+                throw;
+            // The first one took its source with it.
+            var job = await AtHostAsync(new CancellationTokenSource()).ConfigureAwait(false);
+            kept.Failed(address);
+            return job;
+        }
+        return await AtHostAsync(new CancellationTokenSource()).ConfigureAwait(false);
+
+        Task<TranscodingJob> StartAsync(string arguments, CancellationTokenSource cts) =>
+            inner.StartFfMpeg(state, outputPath, arguments, userId, transcodingJobType, cts, workingDirectory);
+
+        async Task<TranscodingJob> AtHostAsync(CancellationTokenSource cts)
+        {
+            try
+            {
+                return await StartAsync(atHost, cts).ConfigureAwait(false);
+            }
+            catch (FfmpegException) when (hls && stream)
+            {
+                await ClearAsync(state, outputPath, transcodingJobType, false).ConfigureAwait(false);
+                throw;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Withdraws the address of the ffmpeg an output had before, and those of the ones Jellyfin
+    /// ended by itself, a minute after their player was last heard of.
+    /// </summary>
+    private void WithdrawOld(string output)
+    {
+        foreach (var (key, (address, at)) in _addresses)
+        {
+            if (
+                key == output
+                || (
+                    DateTime.UtcNow - at > TimeSpan.FromMinutes(1)
+                    && inner.GetTranscodingJob(key, TranscodingJobType.Hls) is not { HasExited: false }
+                )
+            )
+                Withdraw(key, (address, at));
+        }
+    }
+
+    private void Withdraw(string output, (string Address, DateTime At) given)
+    {
+        // Not the one the next ffmpeg has got meanwhile.
+        if (_addresses.TryRemove(KeyValuePair.Create(output, given)))
+            kept.Withdraw(given.Address);
+    }
+
+    /// <summary>
+    /// Has Jellyfin forget an ffmpeg that did not start. It keeps it as one a request still waits
+    /// for, and every later request of the playback waits for that one to end.
+    /// </summary>
+    /// <param name="pieces">Deletes what it wrote as well.</param>
+    private async Task<bool> ClearAsync(StreamState state, string output, TranscodingJobType type, bool pieces)
+    {
+        if (
+            state.Request is not { DeviceId: { } device, PlaySessionId: { Length: > 0 } session }
+            || inner.GetTranscodingJob(output, type) is not { HasExited: true } job
+        )
+            return false;
+        // It is taken apart by itself right after its end.
+        for (var i = 0; job.Process is not null && i < 100; i++)
+            await Task.Delay(10).ConfigureAwait(false);
+        await inner.KillTranscodingJobs(device, session, _ => pieces).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// Has ffmpeg open the stream here when parts of its file are kept, and ask on where they end.
+    /// </summary>
+    private (string Arguments, string? Address) WithKept(string arguments, MediaSourceInfo source)
+    {
+        var input = $"-i \"{source.Path}\"";
+        var at = arguments.IndexOf(input, StringComparison.Ordinal);
+        if (
+            at < 0
+            || StreamLinks.AsHttpUri(source.Path) is not { } link
+            || previews.FileOf(source) is not { } file
+            || kept.AddressFor(file, link, start => previews.AheadOf(source, SeekOf(arguments[..at]), start)) is not { } address
+        )
+            return (arguments, null);
+        log.LogDebug("ffmpeg reads the stream's header and index from here");
+        return (
+            // By itself it waits up to two minutes between its tries.
+            $"{arguments[..at]}-reconnect 1 -reconnect_delay_max 2 -i \"{address}\"{arguments[(at + input.Length)..]}",
+            address
         );
     }
 
@@ -87,6 +208,22 @@ public sealed class TranscodeManagerDecorator(
             && !arguments.Contains("-noaccurate_seek", StringComparison.Ordinal)
             ? arguments.Insert(seek, "-noaccurate_seek ")
             : arguments;
+    }
+
+    /// <summary>Where ffmpeg is told to start, in seconds.</summary>
+    private static double? SeekOf(string arguments)
+    {
+        const string Seek = "-ss ";
+        var at = arguments.IndexOf(Seek, StringComparison.Ordinal);
+        return
+            at >= 0
+            && TimeSpan.TryParse(
+                arguments[(at + Seek.Length)..].Split(' ')[0],
+                CultureInfo.InvariantCulture,
+                out var time
+            )
+            ? time.TotalSeconds
+            : null;
     }
 
     private void EndLast(string device, string session, bool stream)
@@ -121,7 +258,7 @@ public sealed class TranscodeManagerDecorator(
         {
             try
             {
-                await inner.KillTranscodingJobs(device, last, _ => true).ConfigureAwait(false);
+                await KillTranscodingJobs(device, last, _ => true).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -147,8 +284,14 @@ public sealed class TranscodeManagerDecorator(
     public void PingTranscodingJob(string playSessionId, bool? isUserPaused) =>
         inner.PingTranscodingJob(playSessionId, isUserPaused);
 
-    public Task KillTranscodingJobs(string deviceId, string? playSessionId, Func<string, bool> deleteFiles) =>
-        inner.KillTranscodingJobs(deviceId, playSessionId, deleteFiles);
+    public async Task KillTranscodingJobs(string deviceId, string? playSessionId, Func<string, bool> deleteFiles)
+    {
+        var output = string.IsNullOrWhiteSpace(playSessionId) ? null : inner.GetTranscodingJob(playSessionId)?.Path;
+        var known = _addresses.TryGetValue(output ?? "", out var given);
+        await inner.KillTranscodingJobs(deviceId, playSessionId, deleteFiles).ConfigureAwait(false);
+        if (known)
+            Withdraw(output!, given);
+    }
 
     public void ReportTranscodingProgress(
         TranscodingJob job,

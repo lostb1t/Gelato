@@ -628,8 +628,7 @@ internal sealed class PlaybackPreparation(
     /// searched for them, and a length somebody set themselves stays.
     /// </remarks>
     private static bool AnalysesQuickly(MediaSourceInfo s) =>
-        GelatoPlugin.Instance?.Configuration.FFmpegAnalyzeDuration
-            == new Config.PluginConfiguration().FFmpegAnalyzeDuration
+        StreamProbe.AnalysesByDefault
         && HasVideo(s)
         && s.Container?.Split(',').Any(c => c is "mkv" or "webm" or "mp4") == true;
 
