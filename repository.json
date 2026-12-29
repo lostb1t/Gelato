@@ -9,6 +9,14 @@
     "owner": "lstb1t",
     "versions": [
       {
+        "changelog": "## [0.26.33.0] - 2026-12-29\n\n### 🚀 Features\n\n- Show previews of streams while scrubbing (#428)\n- Start and jump faster in streams (#435)\n\n### 🐛 Bug Fixes\n\n- Play the next stream when a server is down (#426)\n- Stop the previous stream when you start another (#427)\n- Show the right posters, ticks and details (#437)\n- Let several people open and play one title (#436)\n- Start films with a subtitle from inside the file (#438)\n",
+        "checksum": "1f180d4bf32264bc00b2f21badd3ebfb",
+        "sourceUrl": "https://github.com/lostb1t/Gelato/releases/download/v0.26.33.0/gelato_0.26.33.0.zip",
+        "targetAbi": "12.1.0.0",
+        "timestamp": "2026-12-29T23:15:16Z",
+        "version": "0.26.33.0"
+      },
+      {
         "changelog": "## [0.26.32.0] - 2026-12-28\n\n### 🚀 Features\n\n- List your files first in search, as an option (#410)\n- Play torrent streams through a streaming server (#418)\n- Leave libraries out of extending your own series (#420)\n- Show and fix setup problems on the settings page (#424)\n\n### 🐛 Bug Fixes\n\n- List episodes without a tvdb air time all day (#416)\n- Don't take another plugin's channel items for library copies (#417)\n- Keep collections you made with one movie listed (#421)\n- List every title once when paging a search (#422)\n- Keep every episode of a watched file played (#423)\n",
         "checksum": "0642639477411bcb921fbd364dfe84e7",
         "sourceUrl": "https://github.com/lostb1t/Gelato/releases/download/v0.26.32.0/gelato_0.26.32.0.zip",
@@ -239,14 +247,6 @@
         "targetAbi": "10.11.6.0",
         "timestamp": "2026-09-11T06:34:05Z",
         "version": "0.26.16.1"
-      },
-      {
-        "changelog": "## [0.26.16.0] - 2026-08-29\n\n### 🚀 Features\n\n- Log warning if SaveSubtitlesWithMedia is enabled\n\n### 🐛 Bug Fixes\n\n- Keep physical local playback outside Gelato probes (#190)\n- Keep search results when a meta has a blank imdb_id (#196)\n- Probe a stream without running the whole metadata pipeline (#198)\n",
-        "checksum": "677882dbcd70a7646a8e6c728130ab19",
-        "sourceUrl": "https://github.com/lostb1t/Gelato/releases/download/v0.26.16.0/gelato_0.26.16.0.zip",
-        "targetAbi": "10.11.6.0",
-        "timestamp": "2026-08-29T06:21:40Z",
-        "version": "0.26.16.0"
       }
     ]
   }
