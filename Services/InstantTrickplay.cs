@@ -102,8 +102,11 @@ public sealed class InstantTrickplay(
     /// <summary>Between two previews made in the background: playback comes first.</summary>
     private static readonly TimeSpan FillPause = TimeSpan.FromSeconds(2);
 
-    /// <summary>A client reports its playback every ten seconds or so; without that it is over.</summary>
+    /// <summary>For a client that vanishes without a stop: it reports its playback every ten seconds or so.</summary>
     private static readonly TimeSpan PlaysFor = TimeSpan.FromSeconds(45);
+    // A header and two pieces: it plays. The longest seen took 23 s.
+    private const int StartPieces = 3;
+    private static readonly TimeSpan StartsFor = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan FillRest = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan Forget = TimeSpan.FromHours(2);
 
@@ -115,8 +118,51 @@ public sealed class InstantTrickplay(
     private readonly ConcurrentDictionary<Guid, Uri> _links = new();
     private readonly ConcurrentDictionary<string, Host> _hosts = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The playbacks that wait for their first pieces, by ffmpeg's output.</summary>
+    private readonly ConcurrentDictionary<string, Start> _starts = new(StringComparer.Ordinal);
+
     /// <summary>ffmpeg runs at once, for all streams together.</summary>
     private readonly SemaphoreSlim _decoding = new(3, 3);
+
+    /// <summary>
+    /// ffmpeg starts for a stream's playback or a jump: previews nobody asked for wait until its
+    /// player has something to show. They share the line, and a heavy film needs all of it then.
+    /// </summary>
+    /// <param name="output">ffmpeg's output, which names the playback.</param>
+    public void StreamStarts(string output)
+    {
+        var start = new Start();
+        _starts[output] = start;
+        // One that is given up never gets that far.
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(StartsFor).ConfigureAwait(false);
+            if (_starts.TryRemove(new KeyValuePair<string, Start>(output, start)))
+                GoOn();
+        });
+    }
+
+    /// <summary>The player got a piece of the stream.</summary>
+    public void PieceServed(string output)
+    {
+        if (
+            _starts.TryGetValue(output, out var start)
+            && Interlocked.Increment(ref start.Served) >= StartPieces
+            && _starts.TryRemove(new KeyValuePair<string, Start>(output, start))
+        )
+            GoOn();
+    }
+
+    private void GoOn()
+    {
+        foreach (var film in _streams.Values)
+            film.GoOn();
+    }
+
+    private sealed class Start
+    {
+        public int Served;
+    }
 
     /// <summary>Connects for the previews, not to a host that did not answer lately.</summary>
     public async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken ct)
@@ -153,6 +199,7 @@ public sealed class InstantTrickplay(
     {
         sessions.Value.PlaybackStart += OnStart;
         sessions.Value.PlaybackProgress += OnProgress;
+        sessions.Value.PlaybackStopped += OnStopped;
         library.Value.ItemRemoved += OnRemoved;
         return Task.CompletedTask;
     }
@@ -161,12 +208,16 @@ public sealed class InstantTrickplay(
     {
         sessions.Value.PlaybackStart -= OnStart;
         sessions.Value.PlaybackProgress -= OnProgress;
+        sessions.Value.PlaybackStopped -= OnStopped;
         library.Value.ItemRemoved -= OnRemoved;
         return Task.CompletedTask;
     }
 
     private void OnStart(object? sender, PlaybackProgressEventArgs e) =>
         Aside(e.MediaSourceId, e.Item, e.Users.FirstOrDefault(), (stream, _) => stream.Start(PlaceOf(e)));
+
+    private void OnStopped(object? sender, PlaybackStopEventArgs e) =>
+        Aside(e.MediaSourceId, e.Item, e.Users.FirstOrDefault(), (stream, _) => stream.Stop());
 
     private void OnProgress(object? sender, PlaybackProgressEventArgs e)
     {
@@ -718,6 +769,9 @@ public sealed class InstantTrickplay(
                 }
             });
 
+        /// <summary>Makes what waited for a playback to start.</summary>
+        public void GoOn() => Pump();
+
         public void Start(int place)
         {
             lock (_lock)
@@ -747,6 +801,20 @@ public sealed class InstantTrickplay(
             FindLighter();
             if (GelatoPlugin.Instance!.Configuration.FillPreviews)
                 Fill(place, count);
+        }
+
+        /// <summary>
+        /// The playback ended: no more of what was made for it. Somebody else who plays the stream
+        /// has it go on with their next report.
+        /// </summary>
+        public void Stop()
+        {
+            lock (_lock)
+            {
+                _started = null;
+                _played = default;
+                DropAhead();
+            }
         }
 
         /// <summary>The stream is gone from the library, and its previews with it: no more of them.</summary>
@@ -864,7 +932,7 @@ public sealed class InstantTrickplay(
                         asker.Asked.RemoveAt(asker.Asked.Count - 1);
                         _ahead.Remove(index);
                     }
-                    else if (!asked && _ahead.First is { } first && _busy.Count < (scrubbing ? 2 : 1))
+                    else if (!asked && owner._starts.IsEmpty && _ahead.First is { } first && _busy.Count < (scrubbing ? 2 : 1))
                     {
                         index = first.Value;
                         _ahead.RemoveFirst();
