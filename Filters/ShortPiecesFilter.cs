@@ -1,12 +1,14 @@
 using Gelato.Services;
+using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.MediaInfo;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 
 namespace Gelato.Filters;
 
 /// <summary>
-/// Starts a stream sooner that Jellyfin remuxes for the player: in pieces of 3 seconds in place of 6.
+/// Starts a stream sooner that Jellyfin remuxes for the player: in pieces of 1 to 3 seconds in place of 6.
 /// </summary>
 /// <remarks>
 /// Jellyfin hands out the first piece once the second one is begun, so a player waits for 12 seconds
@@ -17,7 +19,24 @@ namespace Gelato.Filters;
 /// </remarks>
 public sealed class ShortPiecesFilter(InstantTrickplay previews) : IAsyncActionFilter
 {
-    private const int Seconds = 3;
+    /// <summary>
+    /// The lengths to try, the shortest first. Of a film of 86 Mbit/s the first piece was there after
+    /// 3.7 seconds with 1, 5 with 2 and 6.8 with 3. Only for heavy files: the playlist has a link per
+    /// piece and is not compressed, 4.7 MB for two hours in seconds. A light one is there soon anyway.
+    /// </summary>
+    private static int[] LengthsFor(MediaSourceInfo source) =>
+        source.Bitrate switch
+        {
+            >= 40_000_000 => [1, 2, 3],
+            >= 20_000_000 => [2, 3],
+            _ => [3],
+        };
+
+    /// <summary>
+    /// For a play that comes before the index was read: most take 200 to 600 ms, and the longer
+    /// pieces cost seconds, at every jump again.
+    /// </summary>
+    private static readonly TimeSpan Wait = TimeSpan.FromMilliseconds(1000);
 
     // Apple's players want 6, and Jellyfin keeps to it for them.
     private static readonly string[] Apple = ["AppleTV", "cfnetwork", "ipad", "iphone", "ipod"];
@@ -35,15 +54,27 @@ public sealed class ShortPiecesFilter(InstantTrickplay previews) : IAsyncActionF
         if (Apple.Any(a => agent.Contains(a, StringComparison.OrdinalIgnoreCase)))
             return;
 
+        // A client that names no version gets them all, and plays the one with the item's id.
+        var named = ctx.HttpContext.Items.TryGetValue("MediaSourceId", out var id) ? id as string : null;
+        var plays =
+            answer.MediaSources.FirstOrDefault(s => SameId(s.Id, named))
+            ?? answer.MediaSources.FirstOrDefault(s => SameId(s.Id, ctx.HttpContext.GetRouteValue("itemId") as string))
+            ?? answer.MediaSources.FirstOrDefault();
+
         foreach (var source in answer.MediaSources)
         {
             if (
                 source.TranscodingUrl is { } url
                 && url.Contains(".m3u8?", StringComparison.OrdinalIgnoreCase)
                 && !url.Contains("SegmentLength=", StringComparison.OrdinalIgnoreCase)
-                && previews.IndexOf(source)?.Allows(Seconds) == true
+                && (source == plays ? await previews.IndexOfAsync(source, Wait) : previews.IndexOf(source))
+                    is { } index
+                && LengthsFor(source).FirstOrDefault(index.Allows) is > 0 and var seconds
             )
-                source.TranscodingUrl = $"{url}&SegmentLength={Seconds}";
+                source.TranscodingUrl = $"{url}&SegmentLength={seconds}";
         }
     }
+
+    private static bool SameId(string? a, string? b) =>
+        Guid.TryParse(a, out var first) && Guid.TryParse(b, out var second) && first == second;
 }

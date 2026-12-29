@@ -387,6 +387,30 @@ public sealed class InstantTrickplay(
         Guid.TryParse(source.ETag, out var row) && _streams.TryGetValue(row, out var stream) ? stream.Index : null;
 
     /// <summary>
+    /// The index of a source's file, when it has one that is read in time. Opens the file: only for
+    /// the source that plays, not for each one an answer lists.
+    /// </summary>
+    public async Task<PictureIndex?> IndexOfAsync(MediaSourceInfo source, TimeSpan wait)
+    {
+        if (
+            !Guid.TryParse(source.ETag, out var id)
+            || library.Value.GetItemById(id) is not Video row
+            || !row.IsStreamRow()
+            || Describe(row) is not { } info
+        )
+            return null;
+        try
+        {
+            return await Of(row, info).ReadIndexAsync().WaitAsync(wait).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Slow, or not readable: the playback goes on without.
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Opens a stream's file before a client asks for a preview: its title's page is open, or it is
     /// about to play.
     /// </summary>
@@ -548,6 +572,14 @@ public sealed class InstantTrickplay(
 
         /// <summary>The index of the stream's own file, not of a lighter version.</summary>
         public PictureIndex? Index => _own?.Index;
+
+        /// <summary><see cref="Index"/>, read now if it was not.</summary>
+        public async Task<PictureIndex?> ReadIndexAsync()
+        {
+            if (_own is null)
+                await OpenAsync().ConfigureAwait(false);
+            return _own?.Index;
+        }
 
         private readonly Lock _lock = new();
         private readonly Dictionary<string, Asker> _askers = [];

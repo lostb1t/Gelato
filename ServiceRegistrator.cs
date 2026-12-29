@@ -51,6 +51,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<ParentalRatings>();
         services.AddSingleton<MediaSegmentFilter>();
         services.AddSingleton<ShortPiecesFilter>();
+        services.AddSingleton<ResumeStartFilter>();
         services.AddSingleton<LibraryStructureFilter>();
         services.AddSingleton<SyncPlayFilter>();
         services.AddSingleton<ItemEditLocks>();
@@ -220,6 +221,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             o.Filters.AddService<PendingTagFilter>();
             o.Filters.AddService<MediaSegmentFilter>();
             o.Filters.AddService<ShortPiecesFilter>();
+            o.Filters.AddService<ResumeStartFilter>();
             o.Filters.AddService<LibraryStructureFilter>();
             o.Filters.AddService<SyncPlayFilter>();
             o.Filters.AddService<ItemEditFilter>();

@@ -536,6 +536,10 @@ internal sealed class PlaybackPreparation(
         {
             selected.Stub();
         }
+        else if (!preProbe && AnalysesQuickly(selected))
+        {
+            selected.AnalyzeDurationMs = 1000;
+        }
 
         // A client that named no version picks among the ones the answer offers: JellyCon's and
         // Kodi's dialog list them. All of them then, the default first and the only one prepared;
@@ -590,6 +594,21 @@ internal sealed class PlaybackPreparation(
             ?? (Guid.TryParse(s.Id, out var id) ? _libraryManager.GetItemById(id) : null)
             ?? fallback;
     }
+
+    /// <summary>
+    /// Whether ffmpeg may start playing the source after a second of analysis.
+    /// </summary>
+    /// <remarks>
+    /// Jellyfin starts ffmpeg anew at every start and every big jump, and it reads the file's
+    /// beginning before it goes to the spot: 5 seconds of it with Gelato's default, which is 40 MB
+    /// of a 65 Mbit/s file. The header of these files lists their tracks. Others (TS) have to be
+    /// searched for them, and a length somebody set themselves stays.
+    /// </remarks>
+    private static bool AnalysesQuickly(MediaSourceInfo s) =>
+        GelatoPlugin.Instance?.Configuration.FFmpegAnalyzeDuration
+            == new Config.PluginConfiguration().FFmpegAnalyzeDuration
+        && HasVideo(s)
+        && s.Container?.Split(',').Any(c => c is "mkv" or "webm" or "mp4") == true;
 
     internal static bool HasVideo(MediaSourceInfo s) =>
         s.MediaStreams?.Any(ms => ms.Type == MediaStreamType.Video) ?? false;
