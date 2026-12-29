@@ -2704,15 +2704,15 @@ public sealed class GelatoManager(
     /// <param name="item"></param>
     /// <param name="user"></param>
     /// <returns></returns>
-    public bool CanDelete(BaseItem item, User user)
-    {
-        var allCollectionFolders = libraryManager
-            .GetUserRootFolder()
-            .Children.OfType<Folder>()
-            .ToList();
+    public bool CanDelete(BaseItem item, User user) =>
+        item.IsAuthorizedToDelete(user, GetCollectionFolders());
 
-        return item.IsAuthorizedToDelete(user, allCollectionFolders);
-    }
+    /// <summary>
+    /// The library folders deletion rights are given on: read once for a list, then passed to
+    /// <see cref="BaseItem.IsAuthorizedToDelete"/> for each of its items.
+    /// </summary>
+    public List<Folder> GetCollectionFolders() =>
+        libraryManager.GetUserRootFolder().Children.OfType<Folder>().ToList();
 
     /// <summary>
     /// The path of a season Gelato adds to a series.

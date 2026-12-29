@@ -25,8 +25,10 @@ public class GelatoStremioProvider(
     private StremioCatalog? _movieSearchCatalog;
     private StremioCatalog? _seriesSearchCatalog;
     // The memos are regions of the cache (Services/GelatoCache.cs). The addon's metas are per
-    // addon URL; TMDB's answers do not depend on the addon.
-    private string MetaKey(string id) => $"{baseUrl}|{id.ToLowerInvariant()}";
+    // addon URL and type, as the request is: TMDB numbers movies and series apart, so tmdb:550 is
+    // one of each. TMDB's answers do not depend on the addon.
+    private string MetaKey(StremioMediaType mediaType, string id) =>
+        $"{baseUrl}|{mediaType}|{id.ToLowerInvariant()}";
 
     private static string TmdbKey(string kind, string id) => $"{kind}|{id.ToLowerInvariant()}";
 
@@ -171,7 +173,7 @@ public class GelatoStremioProvider(
         return await cache
             .GetOrAddAsync(
                 Services.GelatoCache.Addon,
-                MetaKey(id),
+                MetaKey(mediaType, id),
                 () => addon.GetMetaAsync(id, mediaType),
                 ttl: ttl
             )
