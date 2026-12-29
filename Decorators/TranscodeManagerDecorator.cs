@@ -13,6 +13,9 @@ namespace Gelato.Decorators;
 /// on for a minute. For a local file that costs a disk little. A stream is downloaded as fast as it
 /// comes, next to the one that is starting: one went on for 70 s beside a start that took 23 s, and
 /// most take 8.
+/// Two browser tabs are one device to Jellyfin. The one whose stream was ended asks for its next
+/// piece: it is watched, and ending the other in turn had them stop each other for good. So a
+/// playback that comes back turns this off for its device for a while.
 /// </remarks>
 public sealed class TranscodeManagerDecorator(
     ITranscodeManager inner,
@@ -21,6 +24,11 @@ public sealed class TranscodeManagerDecorator(
 {
     // The playback each device last had a stream remuxed or transcoded for.
     private readonly ConcurrentDictionary<string, string> _last = new(StringComparer.OrdinalIgnoreCase);
+
+    // The playbacks ended here, and the devices one of which came back, each with when.
+    private readonly ConcurrentDictionary<string, DateTime> _ended = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTime> _several = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan Remembered = TimeSpan.FromHours(6);
 
     public Task<TranscodingJob> StartFfMpeg(
         StreamState state,
@@ -58,14 +66,25 @@ public sealed class TranscodeManagerDecorator(
         else
             _last.TryRemove(device, out _);
 
+        var now = DateTime.UtcNow;
+        Forget(_ended, now);
+        Forget(_several, now);
+        if (_ended.TryRemove(session, out _))
+        {
+            log.LogDebug("Playback {Session} came back: its device plays several streams", session);
+            _several[device] = now;
+        }
+
         if (
             last is null
+            || _several.ContainsKey(device)
             || string.Equals(last, session, StringComparison.OrdinalIgnoreCase)
             || inner.GetTranscodingJob(last) is not { HasExited: false }
         )
             return;
 
         log.LogDebug("Playback {Session} starts: ending {Last}, the last stream of its device", session, last);
+        _ended[last] = now;
         // Not waited for: ffmpeg gets some seconds to stop.
         _ = Task.Run(async () =>
         {
@@ -78,6 +97,15 @@ public sealed class TranscodeManagerDecorator(
                 log.LogWarning(ex, "Could not end the last stream of a device");
             }
         });
+    }
+
+    private static void Forget(ConcurrentDictionary<string, DateTime> known, DateTime now)
+    {
+        foreach (var (key, at) in known)
+        {
+            if (now - at > Remembered)
+                known.TryRemove(key, out _);
+        }
     }
 
     public TranscodingJob? GetTranscodingJob(string playSessionId) => inner.GetTranscodingJob(playSessionId);
