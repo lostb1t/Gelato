@@ -476,6 +476,31 @@ public sealed class InstantTrickplay(
     }
 
     /// <summary>
+    /// A subtitle out of a stream's file as a file of its own, when the index of the stream lists its lines and
+    /// they are few; null otherwise.
+    /// </summary>
+    /// <param name="stream">The number ffmpeg has for the subtitle.</param>
+    public async Task<string?> SubtitleAsync(MediaSourceInfo source, int stream)
+    {
+        if (
+            !Guid.TryParse(source.ETag, out var id)
+            || library.Value.GetItemById(id) is not Video row
+            || !row.IsStreamRow()
+            || DescribeIn(row, null) is not { } info
+        )
+            return null;
+        try
+        {
+            return await Of(row, info).SubtitleAsync(stream).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            log.LogDebug("Subtitle {Stream}: not read by the index: {Error}", stream, ex.GetType().Name);
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Opens a stream's file before a client asks for a preview: its title's page is open, or it is
     /// about to play.
     /// </summary>
@@ -667,6 +692,61 @@ public sealed class InstantTrickplay(
             if (_own is null)
                 await OpenAsync().ConfigureAwait(false);
             return _own?.Index;
+        }
+
+        private readonly ConcurrentDictionary<int, Lazy<Task<string?>>> _subtitles = new();
+
+        /// <summary>Read once, for everyone who asks: a player that waits asks again meanwhile.</summary>
+        public async Task<string?> SubtitleAsync(int stream)
+        {
+            var path = Path.Combine(folder, string.Create(CultureInfo.InvariantCulture, $"subtitle-{stream}"));
+            foreach (var kind in (string[])[".srt", ".ass"])
+                if (File.Exists(path + kind))
+                    return path + kind;
+            var reading = _subtitles.GetOrAdd(stream, _ => new Lazy<Task<string?>>(() => ReadSubtitleAsync(stream, path)));
+            try
+            {
+                return await reading.Value.ConfigureAwait(false);
+            }
+            finally
+            {
+                _subtitles.TryRemove(new KeyValuePair<int, Lazy<Task<string?>>>(stream, reading));
+            }
+        }
+
+        private async Task<string?> ReadSubtitleAsync(int stream, string path)
+        {
+            if (
+                await ReadIndexAsync().ConfigureAwait(false) is not MatroskaIndex index
+                || _own is not { } own
+                || !index.Subtitles.TryGetValue(stream, out var subtitle)
+            )
+                return null;
+            var watch = Stopwatch.StartNew();
+            // As many at once as the host is asked for anyway.
+            var lines = await Task.WhenAll(subtitle.Lines.Select(l => LineAsync(own, l))).ConfigureAwait(false);
+            path += subtitle.Ass ? ".ass" : ".srt";
+            Directory.CreateDirectory(folder);
+            var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+            await File.WriteAllTextAsync(temp, subtitle.Write(lines, index.Tick)).ConfigureAwait(false);
+            File.Move(temp, path, true);
+            owner._log.LogDebug(
+                "Subtitle {Stream}: {Lines} lines read by the index in {Ms} ms",
+                stream,
+                lines.Length,
+                watch.ElapsedMilliseconds
+            );
+            return path;
+        }
+
+        private async Task<(byte[] Text, long? Lasts)> LineAsync(Source own, EmbeddedSubtitle.Line line)
+        {
+            var bytes = await FetchAsync(own, line.Position, EmbeddedSubtitle.Usual).ConfigureAwait(false);
+            var read = MatroskaIndex.LineIn(bytes, out var end);
+            if (read is null && end > bytes.Length)
+                read = MatroskaIndex.LineIn(await FetchAsync(own, line.Position, (int)end).ConfigureAwait(false), out _);
+            // One that is missing would go unnoticed: then the whole file is read for it, as before.
+            return read ?? throw new InvalidDataException("no line where the index says");
         }
 
         public ReadAhead? AheadOf(double? second, long start, int bitrate)

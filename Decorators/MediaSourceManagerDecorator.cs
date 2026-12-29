@@ -174,6 +174,9 @@ public sealed class MediaSourceManagerDecorator : IMediaSourceManager
         CancellationToken ct
     )
     {
+        if (SubtitleEncoderDecorator.Read.Value is { } read)
+            return [read];
+
         var sources = await Playback
             .GetPlaybackMediaSources(item, user, allowMediaProbe, enablePathSubstitution, ct)
             .ConfigureAwait(false);
