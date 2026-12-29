@@ -439,8 +439,15 @@ public class PersonActionFilter(
             }
 
             var visible = matches.FirstOrDefault(m => user is null || m.IsVisibleStandalone(user));
-            if (visible is not null && seen.Add(visible.Id))
-                result.Add(title with { Library = visible });
+            if (visible is not null)
+            {
+                if (seen.Add(visible.Id))
+                    result.Add(title with { Library = visible });
+            }
+            else if (!matches.Any(m => m.Path.IsGelatoUri()) && seen.Add(title.Item.Id))
+            {
+                result.Add(title);
+            }
         }
 
         var held = result.Where(r => r.Library is not null).Select(r => r.Library!.Id).ToArray();
