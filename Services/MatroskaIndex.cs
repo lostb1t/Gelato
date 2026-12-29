@@ -23,6 +23,13 @@ public sealed class MatroskaIndex : PictureIndex
     /// <summary>How long one tick of the file's clock is, in nanoseconds.</summary>
     private long Scale { get; init; }
 
+    /// <summary>The same in seconds.</summary>
+    public double Tick => Scale / 1e9;
+
+    /// <summary>The subtitles the file's index lists line by line, by the number ffmpeg has for the stream.</summary>
+    public IReadOnlyDictionary<int, EmbeddedSubtitle> Subtitles { get; private init; } =
+        new Dictionary<int, EmbeddedSubtitle>();
+
     private readonly record struct Element(uint Id, int Start, int Data, long Size)
     {
         public long End => Data + Size;
@@ -140,6 +147,8 @@ public sealed class MatroskaIndex : PictureIndex
             ];
 
         var pictures = new List<Picture>();
+        // Only the ones with every line in the index: MakeMKV lists none, others may list some.
+        var subtitles = ListsEveryLine(info) ? SubtitleTracks(tracks) : [];
         foreach (var point in Children(cues, whole).Where(c => c.Id == 0xBB))
         {
             var second = 0d;
@@ -149,7 +158,7 @@ public sealed class MatroskaIndex : PictureIndex
                     second = Number(cues, c) * (double)scale / 1e9;
                 if (c.Id != 0xB7)
                     continue;
-                long on = 0, position = -1, relative = -1;
+                long on = 0, position = -1, relative = -1, lasts = 0;
                 foreach (var p in Children(cues, c))
                 {
                     if (p.Id == 0xF7)
@@ -158,7 +167,13 @@ public sealed class MatroskaIndex : PictureIndex
                         position = Number(cues, p);
                     if (p.Id == 0xF0)
                         relative = Number(cues, p);
+                    if (p.Id == 0xB2)
+                        lasts = Number(cues, p);
                 }
+                if (position >= 0 && relative >= 0 && subtitles.TryGetValue(on, out var subtitle))
+                    subtitle.Lines.Add(
+                        new EmbeddedSubtitle.Line(second, lasts * (double)scale / 1e9, segment.Data + position + 4 + relative)
+                    );
                 if (on == track && position >= 0)
                     pictures.Add(new Picture(second, segment.Data + position, relative));
             }
@@ -182,7 +197,110 @@ public sealed class MatroskaIndex : PictureIndex
             Track = track,
             Scale = scale,
             Pictures = [.. pictures.OrderBy(p => p.Second)],
+            Subtitles = subtitles
+                .Values.Where(s => s.Lines.Count is > 0 and <= EmbeddedSubtitle.AtMost)
+                .ToDictionary(s => s.Stream),
         };
+    }
+
+    /// <summary>mkvmerge and ffmpeg put each line of a subtitle into the index.</summary>
+    private static bool ListsEveryLine(byte[] info)
+    {
+        foreach (var app in Children(info, Next(info, 0)!.Value).Where(c => c.Id is 0x4D80 or 0x5741))
+        {
+            var name = info.AsSpan(app.Data, (int)app.Size);
+            if (app.Id == 0x5741 ? name.StartsWith("mkvmerge"u8) : name.StartsWith("Lavf"u8))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>The text subtitles that can be read, by their track's number.</summary>
+    private static Dictionary<long, EmbeddedSubtitle> SubtitleTracks(byte[] tracks)
+    {
+        var found = new Dictionary<long, EmbeddedSubtitle>();
+        var stream = -1;
+        foreach (var entry in Children(tracks, Next(tracks, 0)!.Value).Where(c => c.Id == 0xAE))
+        {
+            var parts = Children(tracks, entry).ToList();
+            var type = parts.Where(p => p.Id == 0x83).Select(p => Number(tracks, p)).FirstOrDefault();
+            // As ffmpeg counts them: video, audio, subtitles and metadata.
+            if (type is not (1 or 2 or 0x11 or 0x21))
+                continue;
+            stream++;
+            if (type != 0x11)
+                continue;
+            var codec = parts.Where(p => p.Id == 0x86).Select(p => Text(tracks, p)).FirstOrDefault();
+            var ass = codec is "S_TEXT/ASS" or "S_TEXT/SSA";
+            if (!ass && codec is not ("S_TEXT/UTF8" or "S_TEXT/ASCII"))
+                continue;
+            if (!TryPacking(tracks, parts, out var zlib, out var stripped))
+                continue;
+            found[parts.Where(p => p.Id == 0xD7).Select(p => Number(tracks, p)).FirstOrDefault()] = new EmbeddedSubtitle
+            {
+                Stream = stream,
+                Ass = ass,
+                Header = parts.Where(p => p.Id == 0x63A2).Select(p => Text(tracks, p)).FirstOrDefault() ?? "",
+                Zlib = zlib,
+                Stripped = stripped,
+            };
+        }
+        return found;
+    }
+
+    /// <summary>How a track's lines are packed; false for a way that is not read here.</summary>
+    private static bool TryPacking(byte[] b, List<Element> track, out bool zlib, out byte[] stripped)
+    {
+        zlib = false;
+        stripped = [];
+        var ways = track.Where(p => p.Id == 0x6D80).SelectMany(p => Children(b, p)).Where(p => p.Id == 0x6240).ToList();
+        if (ways.Count == 0)
+            return true;
+        if (ways.Count > 1)
+            return false;
+        var way = Children(b, ways[0]).ToList();
+        // For something else than its lines, or encrypted.
+        if (way.Any(p => p.Id == 0x5032 && Number(b, p) != 1 || p.Id == 0x5033 && Number(b, p) != 0))
+            return false;
+        var packing = way.Where(p => p.Id == 0x5034).SelectMany(p => Children(b, p)).ToList();
+        var by = packing.Where(p => p.Id == 0x4254).Select(p => Number(b, p)).FirstOrDefault();
+        zlib = by == 0;
+        if (by == 3)
+            stripped = packing.Where(p => p.Id == 0x4255).Select(p => b[p.Data..(int)p.End]).FirstOrDefault() ?? [];
+        return by is 0 or 3;
+    }
+
+    private static string Text(byte[] b, Element e) =>
+        System.Text.Encoding.UTF8.GetString(b, e.Data, (int)e.Size).TrimEnd('\0');
+
+    /// <summary>A subtitle's line out of the bytes read from its place on; null when it is not in them.</summary>
+    /// <param name="end">How many bytes it needs, when those are too few.</param>
+    public static (byte[] Text, long? Lasts)? LineIn(byte[] bytes, out long end)
+    {
+        end = 0;
+        // Behind the rest of its cluster's size, 1 to 8 bytes.
+        for (var at = 1; at <= 8; at++)
+        {
+            if (Next(bytes, at) is not { Id: 0xA0 or 0xA3 } e || e.Size > 1024 * 1024)
+                continue;
+            if (e.End > bytes.Length)
+            {
+                end = Math.Max(end, e.End);
+                continue;
+            }
+            var block = e.Id == 0xA3 ? e : Children(bytes, e).FirstOrDefault(c => c.Id == 0xA1);
+            if (block.Size < 4)
+                continue;
+            var data = block.Data;
+            Length(bytes, ref data);
+            long? lasts = null;
+            if (e.Id == 0xA0)
+                foreach (var c in Children(bytes, e).Where(c => c.Id == 0x9B))
+                    lasts = Number(bytes, c);
+            // Its time and flags; several lines in one block are not written for subtitles.
+            return (bytes[data + 2] & 0x06) != 0 ? null : (bytes[(data + 3)..(int)block.End], lasts);
+        }
+        return null;
     }
 
     public override long? EndOf(Picture picture, byte[] bytes)

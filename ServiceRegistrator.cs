@@ -181,6 +181,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             .DecorateSingle<ICollectionManager, CollectionManagerDecorator>()
             .DecorateSingle<IPlaylistManager, PlaylistManagerDecorator>()
             .DecorateSingle<ISubtitleManager, SubtitleManagerDecorator>()
+            .DecorateSingle<MediaBrowser.Controller.MediaEncoding.ISubtitleEncoder, SubtitleEncoderDecorator>()
             .DecorateSingle<IProviderManager, ProviderManagerDecorator>()
             .DecorateSingle<IImageProcessor, ImageProcessorDecorator>()
             .DecorateSingle<ITrickplayManager, TrickplayManagerDecorator>()
