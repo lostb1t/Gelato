@@ -20,6 +20,9 @@ public sealed class MatroskaIndex : PictureIndex
     private byte[] Header { get; init; } = [];
     private int Track { get; init; }
 
+    /// <summary>How long one tick of the file's clock is, in nanoseconds.</summary>
+    private long Scale { get; init; }
+
     private readonly record struct Element(uint Id, int Start, int Data, long Size)
     {
         public long End => Data + Size;
@@ -37,7 +40,7 @@ public sealed class MatroskaIndex : PictureIndex
 
     public override byte[] Wrap(Picture picture, byte[] bytes)
     {
-        if (picture.Extra < 0 || BlockAt(bytes) is not { } block)
+        if ((picture.Extra < 0 ? InCluster(picture, bytes) : BlockAt(bytes)) is not { } block)
             return [.. Header, .. bytes];
         return
         [
@@ -177,6 +180,7 @@ public sealed class MatroskaIndex : PictureIndex
             Seconds = length * scale / 1e9,
             After = tracks.AsSpan().IndexOf("V_AV1"u8) >= 0 ? 384 * 1024 : 0,
             Track = track,
+            Scale = scale,
             Pictures = [.. pictures.OrderBy(p => p.Second)],
         };
     }
@@ -185,15 +189,34 @@ public sealed class MatroskaIndex : PictureIndex
     {
         if (picture.Extra >= 0)
             return BlockAt(bytes)?.End;
-        // The index does not say where in its cluster: MakeMKV starts one with each of them.
-        if (Next(bytes, 0) is not { Id: Cluster } c)
+        // Not read as far as the picture: it is somewhere in the rest of its cluster.
+        return InCluster(picture, bytes)?.End ?? (Next(bytes, 0) is { Id: Cluster } c ? c.End : null);
+    }
+
+    /// <summary>
+    /// The picture's block in the cluster the bytes start with, for an index that does not say where
+    /// in it. MakeMKV starts a cluster with each of them, mkvmerge of 2007 has them anywhere in one:
+    /// it is the block of the picture's time.
+    /// </summary>
+    private Element? InCluster(Picture picture, byte[] bytes)
+    {
+        if (Next(bytes, 0) is not { Id: Cluster } cluster)
             return null;
-        long at = c.Data;
-        while (at < bytes.Length && Next(bytes, (int)at) is { } e)
+        var wanted = (long)Math.Round(picture.Second * 1e9 / Scale);
+        var start = 0L;
+        for (long at = cluster.Data; at < bytes.Length && Next(bytes, (int)at) is { } e; at = e.End)
         {
-            if (VideoAt(bytes, (int)at) is { } block)
-                return block.End;
-            at = e.End;
+            if (e.Id == 0xE7 && e.End <= bytes.Length)
+                start = Number(bytes, e);
+            if (VideoAt(bytes, (int)at) is not { } block)
+                continue;
+            var time = e.Id == 0xA0 ? Next(bytes, e.Data)!.Value.Data : e.Data;
+            Length(bytes, ref time);
+            if (
+                time + 2 <= bytes.Length
+                && Math.Abs(start + BinaryPrimitives.ReadInt16BigEndian(bytes.AsSpan(time)) - wanted) <= 1
+            )
+                return block;
         }
         return null;
     }
