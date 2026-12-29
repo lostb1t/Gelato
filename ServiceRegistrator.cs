@@ -50,6 +50,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<PendingSearchTitles>();
         services.AddSingleton<ParentalRatings>();
         services.AddSingleton<MediaSegmentFilter>();
+        services.AddSingleton<ShortPiecesFilter>();
         services.AddSingleton<LibraryStructureFilter>();
         services.AddSingleton<SyncPlayFilter>();
         services.AddSingleton<ItemEditLocks>();
@@ -75,6 +76,10 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<CatalogImportService>();
         services.AddSingleton<LibraryFolderService>();
         services.AddSingleton<StreamSyncLog>();
+        services.AddSingleton<PreviewFiles>();
+        services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<PreviewFiles>());
+        services.AddSingleton<InstantTrickplay>();
+        services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<InstantTrickplay>());
         services.AddSingleton<HealthService>();
         services.AddSingleton<HealthReport>();
         services.AddSingleton<PalcoCacheService>();
@@ -141,6 +146,23 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             .ConfigurePrimaryHttpMessageHandler(() =>
                 new SocketsHttpHandler { ConnectCallback = StreamHosts.ConnectAsync }
             );
+        // The same rule. Debrid nodes shut out who opens many connections, and with that playback:
+        // the previews keep to two, held open and used again.
+        services
+            .AddHttpClient(InstantTrickplay.ClientName)
+            .SetHandlerLifetime(TimeSpan.FromMinutes(30))
+            .ConfigurePrimaryHttpMessageHandler(sp =>
+            {
+                var previews = sp.GetRequiredService<InstantTrickplay>();
+                return new SocketsHttpHandler
+                {
+                    MaxConnectionsPerServer = InstantTrickplay.Connections,
+                    PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
+                    // Ends the attempt itself: without it one goes on after its request gave up.
+                    ConnectTimeout = TimeSpan.FromSeconds(3),
+                    ConnectCallback = previews.ConnectAsync,
+                };
+            });
         services.AddSingleton<RemuxDbContributor>();
         services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<RemuxDbContributor>());
         services.AddSingleton<RemuxDbService>();
@@ -164,6 +186,8 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             () => (ProviderManagerDecorator)sp.GetRequiredService<IProviderManager>()));
         services.AddSingleton(sp => new Lazy<ILibraryManager>(
             sp.GetRequiredService<ILibraryManager>));
+        services.AddSingleton(sp => new Lazy<IMediaSourceManager>(
+            sp.GetRequiredService<IMediaSourceManager>));
         services.AddSingleton(sp => new Lazy<IProviderManager>(
             sp.GetRequiredService<IProviderManager>));
         services.AddSingleton(sp => new Lazy<ISubtitleManager>(
@@ -195,6 +219,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             o.Filters.AddService<HiddenListingFilter>();
             o.Filters.AddService<PendingTagFilter>();
             o.Filters.AddService<MediaSegmentFilter>();
+            o.Filters.AddService<ShortPiecesFilter>();
             o.Filters.AddService<LibraryStructureFilter>();
             o.Filters.AddService<SyncPlayFilter>();
             o.Filters.AddService<ItemEditFilter>();

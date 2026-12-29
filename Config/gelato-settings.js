@@ -108,6 +108,7 @@ export default function (view) {
   const chkSearchFilesFirst = page.querySelector('#chkSearchFilesFirst');
   const chkPreProbe = page.querySelector('#chkPreProbe');
   const chkRefreshVersionsAfterProbe = page.querySelector('#chkRefreshVersionsAfterProbe');
+  const chkFillPreviews = page.querySelector('#chkFillPreviews');
   const chkPlaybackFailover = page.querySelector('#chkPlaybackFailover');
   const chkAllowLocalNetworkStreams = page.querySelector('#chkAllowLocalNetworkStreams');
   const txtStreamingServerUrl = page.querySelector('#txtStreamingServerUrl');
@@ -1080,6 +1081,7 @@ export default function (view) {
       chkRefreshVersionsAfterProbe.checked = cfg.RefreshVersionsAfterProbe ?? true;
       showRefreshVersions();
       showInjectorMissing();
+      chkFillPreviews.checked = cfg.FillPreviews ?? false;
       if (chkPlaybackFailover) chkPlaybackFailover.checked = cfg.PlaybackFailover ?? false;
       if (chkAllowLocalNetworkStreams) chkAllowLocalNetworkStreams.checked = cfg.AllowLocalNetworkStreams ?? true;
       if (txtStreamingServerUrl) txtStreamingServerUrl.value = cfg.StreamingServerUrl || '';
@@ -1131,6 +1133,7 @@ export default function (view) {
       cfg.SearchFilesFirst = chkSearchFilesFirst.checked;
       cfg.PreProbe = chkPreProbe.checked;
       cfg.RefreshVersionsAfterProbe = chkRefreshVersionsAfterProbe.checked;
+      cfg.FillPreviews = chkFillPreviews.checked;
       cfg.PlaybackFailover = chkPlaybackFailover.checked;
       cfg.AllowLocalNetworkStreams = chkAllowLocalNetworkStreams.checked;
       cfg.StreamingServerUrl = txtStreamingServerUrl.value.trim();

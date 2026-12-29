@@ -41,7 +41,8 @@ public sealed class GelatoManager(
     ItemIdLookup idLookup,
     GelatoCache cache,
     IBaseItemManager baseItemManager,
-    StreamSyncLog syncLog
+    StreamSyncLog syncLog,
+    PreviewFiles previews
 )
 {
     public const string StreamTag = "gelato-stream";
@@ -2196,6 +2197,10 @@ public sealed class GelatoManager(
         AdoptWatchState(video, kept.Where(r => legacyRows.Contains(r.Id)).ToList());
         RememberReplacedRows(toDelete, upsertedStreams);
         DeleteStreamRows(video, toDelete, ct);
+        // An answer without any stream is an addon that has a bad moment more often than a title
+        // that lost them all.
+        if (acceptable.Count > 0)
+            previews.Keep(video.Id, kept);
 
         upsertedStreams.Add(video);
 

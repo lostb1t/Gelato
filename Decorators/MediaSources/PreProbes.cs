@@ -141,6 +141,8 @@ internal sealed class PreProbes(
                         new KeyValuePair<string, CancellationTokenSource>(pendingKey, pending)
                     );
                     await PreProbeAsync(item, source, link, user).ConfigureAwait(false);
+                    // After the probe, not next to it: one reader of the file at a time.
+                    decorator.Previews.Prepare(source, user, item, false);
                 }
                 catch (OperationCanceledException)
                 {

@@ -55,12 +55,14 @@ public sealed class MediaSourceManagerDecorator : IMediaSourceManager
         SyncPlaySources syncPlaySources,
         Lazy<ISessionManager> sessionManager,
         GelatoCache cache,
-        ILocalizationManager localization
+        ILocalizationManager localization,
+        InstantTrickplay previews
     )
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         ArgumentNullException.ThrowIfNull(log);
         _manager = manager;
+        Previews = previews;
         _http = http ?? throw new ArgumentNullException(nameof(http));
         ArgumentNullException.ThrowIfNull(mediaSegmentManager);
         ArgumentNullException.ThrowIfNull(libraryManager);
@@ -111,6 +113,7 @@ public sealed class MediaSourceManagerDecorator : IMediaSourceManager
         Segments = new SegmentRuns(libraryManager, log, mediaSegmentManager, segmentLookups);
     }
 
+    internal InstantTrickplay Previews { get; }
     internal StreamSyncOnOpen Sync { get; }
     internal VersionList Versions { get; }
     internal VersionOrder Order { get; }
@@ -163,14 +166,31 @@ public sealed class MediaSourceManagerDecorator : IMediaSourceManager
         );
     }
 
-    public Task<IReadOnlyList<MediaSourceInfo>> GetPlaybackMediaSources(
+    public async Task<IReadOnlyList<MediaSourceInfo>> GetPlaybackMediaSources(
         BaseItem item,
         User user,
         bool allowMediaProbe,
         bool enablePathSubstitution,
         CancellationToken ct
-    ) =>
-        Playback.GetPlaybackMediaSources(item, user, allowMediaProbe, enablePathSubstitution, ct);
+    )
+    {
+        var sources = await Playback
+            .GetPlaybackMediaSources(item, user, allowMediaProbe, enablePathSubstitution, ct)
+            .ConfigureAwait(false);
+
+        // It is about to play. After its probe, not next to it: one reader of the file at a time.
+        if (_http.ReadRequest(ctx => ctx.IsPlaybackInfoAction(), false))
+        {
+            var source = _http.ReadRequest(
+                ctx => ctx.Items.TryGetValue("MediaSourceId", out var id) ? id as string : null,
+                null
+            );
+            if ((sources.FirstOrDefault(s => s.Id == source) ?? sources.FirstOrDefault()) is { } played)
+                Previews.Prepare(played, user, item, true);
+        }
+
+        return sources;
+    }
 
     /// <inheritdoc cref="VersionOrder.FollowBingeGroup"/>
     public void FollowBingeGroup(BaseItem played, string? mediaSourceId, BaseItem next, User user) =>

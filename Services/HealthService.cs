@@ -172,7 +172,19 @@ public sealed class HealthService(
             foreach (var (id, (folder, kinds)) in used)
             {
                 var library = libraries.First(v => v.ItemId == id);
-                CheckSources(library, libraryManager.GetLibraryOptions(folder), kinds, installed, problems);
+                var options = libraryManager.GetLibraryOptions(folder);
+                CheckSources(library, options, kinds, installed, problems);
+                // Streams get their scrubbing previews where the library has them on (InstantTrickplay).
+                if (!options.EnableTrickplayImageExtraction)
+                    problems.Add(
+                        new HealthProblem(
+                            "previews-off",
+                            false,
+                            Library: library.Name,
+                            LibraryId: library.ItemId,
+                            Tip: true
+                        )
+                    );
             }
         }
 
@@ -220,6 +232,7 @@ public sealed class HealthService(
             or "other-spelling"
             or "source-off"
             or "source-not-first"
+            or "previews-off"
             or "import-no-schedule"
             or "import-never"
             or "import-failed"
@@ -270,6 +283,9 @@ public sealed class HealthService(
             case "source-off"
             or "source-not-first":
                 PutGelatoFirst(problem);
+                break;
+            case "previews-off":
+                TurnPreviewsOn(problem);
                 break;
             case "import-no-schedule":
                 var task = ImportTask()!;
@@ -640,19 +656,33 @@ public sealed class HealthService(
             );
     }
 
+    /// <summary>The problem's library, and a copy of its options: Jellyfin hands out the ones it works with.</summary>
+    private (CollectionFolder Library, LibraryOptions Options) OptionsOf(HealthProblem problem)
+    {
+        if (libraryManager.GetItemById(Guid.Parse(problem.LibraryId!)) is not CollectionFolder library)
+            throw new ArgumentException($"No library {problem.Library}");
+
+        var options = JsonSerializer.Deserialize<LibraryOptions>(
+            JsonSerializer.SerializeToUtf8Bytes(library.GetLibraryOptions())
+        )!;
+        return (library, options);
+    }
+
+    /// <summary>Turns the library's trickplay images on, and changes nothing else in its settings.</summary>
+    private void TurnPreviewsOn(HealthProblem problem)
+    {
+        var (library, options) = OptionsOf(problem);
+        options.EnableTrickplayImageExtraction = true;
+        library.UpdateLibraryOptions(options);
+    }
+
     /// <summary>
     /// Turns Gelato on and puts it first for the types the problem names. The other sources keep
     /// their state and order, and nothing else in the library's settings changes.
     /// </summary>
     private void PutGelatoFirst(HealthProblem problem)
     {
-        if (libraryManager.GetItemById(Guid.Parse(problem.LibraryId!)) is not CollectionFolder library)
-            throw new ArgumentException($"No library {problem.Library}");
-
-        // A copy: Jellyfin hands out the options it works with.
-        var options = JsonSerializer.Deserialize<LibraryOptions>(
-            JsonSerializer.SerializeToUtf8Bytes(library.GetLibraryOptions())
-        )!;
+        var (library, options) = OptionsOf(problem);
         var installed = InstalledSources();
 
         static string[] First(string[] names) =>

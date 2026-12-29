@@ -245,6 +245,19 @@ function words(p, noLibrary) {
         after: 'New titles use Gelato first from now on. ' + LATER,
         link: LIBRARIES,
       };
+    case 'previews-off':
+      return {
+        title: 'No preview pictures while scrubbing in the library ' + p.Library,
+        see: 'Trickplay images are turned off there. With them on, Gelato shows a picture of the spot you scrub to, also ' +
+          'for streams, and makes it when you get there.',
+        fix: 'In the library\'s settings, turn on Enable trickplay image extraction. If the library also has files of your ' +
+          'own, Jellyfin makes pictures for those too, in a daily task that can keep the server busy for a while.',
+        done: 'Streams in ' + p.Library + ' have previews now',
+        will: 'Turns on Enable trickplay image extraction in the library ' + p.Library + '. If it also has files of your ' +
+          'own, Jellyfin makes pictures for those too, in a daily task that can keep the server busy for a while.',
+        after: 'Start a stream and drag along the bar to see them.',
+        link: LIBRARIES,
+      };
     case 'many-versions': {
       const v = p.Versions;
       return {

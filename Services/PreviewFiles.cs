@@ -1,0 +1,96 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Gelato.Services;
+
+/// <summary>
+/// Where the scrubbing previews of streams are kept: a folder per movie or episode, in it one per
+/// file its streams play.
+/// </summary>
+/// <remarks>
+/// In the data folder, as Jellyfin's own trickplay images: its cache cleanup would take them after
+/// 30 days. They stay until the addon no longer lists the file, seen when the title's streams are
+/// synced, or until the title is deleted. A purge of the streams alone keeps them: the next visit
+/// brings back the same ones.
+/// </remarks>
+public sealed class PreviewFiles(
+    IApplicationPaths paths,
+    Lazy<ILibraryManager> library,
+    ILogger<PreviewFiles> log
+) : IHostedService
+{
+    private string Root => Path.Combine(paths.DataPath, "gelato", "trickplay");
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        library.Value.ItemRemoved += OnRemoved;
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        library.Value.ItemRemoved -= OnRemoved;
+        return Task.CompletedTask;
+    }
+
+    // A stream row has no folder under its own id: only its title's deletion finds one.
+    private void OnRemoved(object? sender, ItemChangeEventArgs e) => Delete(FolderOf(e.Item.Id));
+
+    /// <summary>The folder of a stream's previews.</summary>
+    public string FolderOf(Video row) =>
+        Path.Combine(FolderOf(row.PrimaryVersionId ?? row.Id), KeyOf(row));
+
+    /// <summary>
+    /// Deletes the previews of files none of the title's streams plays any more.
+    /// </summary>
+    public void Keep(Guid title, IEnumerable<Video> rows)
+    {
+        var folder = FolderOf(title);
+        if (!Directory.Exists(folder))
+            return;
+        var keys = rows.Select(KeyOf).ToHashSet(StringComparer.Ordinal);
+        foreach (var old in Directory.GetDirectories(folder))
+        {
+            if (!keys.Contains(Path.GetFileName(old)))
+                Delete(old);
+        }
+    }
+
+    private string FolderOf(Guid title) =>
+        Path.Combine(Root, title.ToString("N", CultureInfo.InvariantCulture));
+
+    /// <summary>
+    /// The file a stream plays rather than its link: the addon hands out new links to the same
+    /// file, and its previews stay right.
+    /// </summary>
+    private static string KeyOf(Video row)
+    {
+        var file =
+            row.GelatoData<string>("filename") is { Length: > 0 } name
+            && row.GelatoData<long?>("videoSize") is > 0 and { } size
+                ? $"{name}|{size}"
+                : row.GelatoData<Guid?>("guid")?.ToString("N") ?? row.Id.ToString("N");
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(file)))[..32];
+    }
+
+    private void Delete(string folder)
+    {
+        if (!Directory.Exists(folder))
+            return;
+        try
+        {
+            Directory.Delete(folder, true);
+            log.LogDebug("Previews: deleted {Folder}", Path.GetRelativePath(Root, folder));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.LogWarning(ex, "Previews: could not delete {Folder}", folder);
+        }
+    }
+}
