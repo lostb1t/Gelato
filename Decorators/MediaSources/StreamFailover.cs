@@ -31,7 +31,7 @@ internal sealed class StreamFailover(
     /// <summary>
     /// At the start of a playback: the stream the title plays by default, or the next of its
     /// streams (<see cref="StreamLinks.MaxStreams"/> in all) when it is known not to start: its
-    /// pre-probe or its playback's probe found it dead lately (<see cref="MarkDead"/>). Nothing is fetched for that, so a stream
+    /// pre-probe or its playback found it dead lately (<see cref="MarkDead"/>). Nothing is fetched for that, so a stream
     /// that works starts as fast as before. A version picked by hand (one that is not the first)
     /// and a stream row's own page play as they are. <paramref name="canMoveOn"/> says whether
     /// the playback moves on again when the probe of the stream returned finds no video; when
@@ -109,12 +109,14 @@ internal sealed class StreamFailover(
         return replacement;
     }
 
-    // Sources found dead lately: no answer, an error, a body cut short or no video at all. A
+    // Sources found dead lately: no answer, an error, a body cut short, no video at all or a server
+    // that could not be reached when a player asked for the video (DeadStreamFilter). A
     // playback of the title's default source moves on from them (FailOver).
     internal void MarkDead(string key)
     {
         decorator.PreProbes.MarkPreProbeFailed(key);
         cache.Set(GelatoCache.Probes, "dead|" + key, true, PreProbes.PreProbeRetry);
+        decorator.Playback.ForgetPrepared(key);
     }
 
     internal bool DeadRecently(string key) => cache.Contains(GelatoCache.Probes, "dead|" + key);

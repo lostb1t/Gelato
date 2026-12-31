@@ -43,6 +43,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<ImageResourceFilter>();
         services.AddSingleton<DeleteResourceFilter>();
         services.AddSingleton<DownloadFilter>();
+        services.AddSingleton<DeadStreamFilter>();
         services.AddSingleton<StreamUserDataFilter>();
         services.AddSingleton<VersionActionFilter>();
         services.AddSingleton<HiddenListingFilter>();
@@ -222,6 +223,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             // After InsertActionFilter: a search result's download names the result, which that
             // one puts into the library first, and it keeps the media source the request names.
             o.Filters.AddService<DownloadFilter>(order: 2);
+            o.Filters.AddService<DeadStreamFilter>();
             o.Filters.AddService<StreamUserDataFilter>();
             o.Filters.AddService<VersionActionFilter>();
             o.Filters.AddService<HiddenListingFilter>();

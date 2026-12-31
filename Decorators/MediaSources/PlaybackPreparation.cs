@@ -51,6 +51,22 @@ internal sealed class PlaybackPreparation(
     private static bool PreparedExpired(Task<DateTime> done, DateTime now) =>
         done.IsCompletedSuccessfully && done.Result + PreparedTtl <= now;
 
+    /// <summary>
+    /// Has the streaming requests that follow prepare their source anew when it is this one: a
+    /// playback that moved on from it within <see cref="PreparedTtl"/> got it again.
+    /// </summary>
+    internal void ForgetPrepared(string key)
+    {
+        foreach (var entry in _prepared)
+        {
+            if (
+                entry.Value.Sources is { IsCompletedSuccessfully: true, Result: var sources }
+                && sources.Any(s => PreProbes.PreProbeKey(s) == key)
+            )
+                _prepared.TryRemove(entry);
+        }
+    }
+
     /// <remarks>
     /// Starting a playback asks for its source several times within a second: PlaybackInfo, then
     /// Jellyfin's HLS controller for the master playlist, the variant playlist and the first

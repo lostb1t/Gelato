@@ -129,6 +129,9 @@ public sealed class MediaSourceManagerDecorator : IMediaSourceManager
     /// </summary>
     private const string SearchSourcesKey = "GelatoSearchSources";
 
+    /// <summary>The key under which a request that plays a stream holds its source.</summary>
+    internal const string PlayedSourceKey = "GelatoPlayedSource";
+
     /// <summary>
     /// Makes the sources built for an item during this request be built once. A search builds a
     /// title the library holds twice: Jellyfin's own search answers with the item, and Gelato's
@@ -191,9 +194,17 @@ public sealed class MediaSourceManagerDecorator : IMediaSourceManager
             if ((sources.FirstOrDefault(s => s.Id == source) ?? sources.FirstOrDefault()) is { } played)
                 Previews.Prepare(played, user, item, true);
         }
+        else if (sources is [var plays])
+        {
+            _http.ReadRequest(ctx => ctx.Items[PlayedSourceKey] = plays, null);
+        }
 
         return sources;
     }
+
+    /// <summary>Has the title's next start pass over <paramref name="source"/>.</summary>
+    internal void MarkDead(MediaSourceInfo source) =>
+        Failover.MarkDead(PreProbes.PreProbeKey(source));
 
     /// <inheritdoc cref="VersionOrder.FollowBingeGroup"/>
     public void FollowBingeGroup(BaseItem played, string? mediaSourceId, BaseItem next, User user) =>
