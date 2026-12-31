@@ -2,10 +2,12 @@ using System.Buffers.Binary;
 
 namespace Gelato.Services;
 
-/// <summary>The full pictures of an MP4 file with H.264 or HEVC video.</summary>
+/// <summary>The full pictures of an MP4 file with H.264, HEVC or AV1 video.</summary>
 /// <remarks>
 /// A picture is handed on as a raw stream: the decoder's parameter sets out of the file's index,
-/// then the picture's own units, each behind a start code in place of its length.
+/// then the picture's own units, each behind a start code in place of its length. AV1's units are
+/// in the file as in a raw stream, and nothing after the picture is needed, unlike in a Matroska
+/// file: an MP4 may only list the ones that show by themselves.
 /// </remarks>
 public sealed class Mp4Index : PictureIndex
 {
@@ -20,6 +22,8 @@ public sealed class Mp4Index : PictureIndex
 
     public override byte[] Wrap(Picture picture, byte[] bytes)
     {
+        if (_format == "obu")
+            return [.. _sets, .. WithLengths(bytes)];
         using var raw = new MemoryStream(_sets.Length + bytes.Length + 64);
         raw.Write(_sets);
         for (var at = 0; at + _lengthSize < bytes.Length;)
@@ -35,6 +39,37 @@ public sealed class Mp4Index : PictureIndex
             at += (int)size;
         }
         return raw.ToArray();
+    }
+
+    /// <summary>AV1's units, the last one with its length: only in a file may it go without.</summary>
+    private static byte[] WithLengths(byte[] bytes)
+    {
+        for (var at = 0; at < bytes.Length;)
+        {
+            var data = at + ((bytes[at] & 4) != 0 ? 2 : 1);
+            if (data > bytes.Length)
+                break;
+            if ((bytes[at] & 2) == 0)
+            {
+                var length = new List<byte>();
+                var left = bytes.Length - data;
+                for (; left > 127; left >>= 7)
+                    length.Add((byte)(left & 127 | 128));
+                length.Add((byte)left);
+                return [.. bytes[..at], (byte)(bytes[at] | 2), .. bytes[(at + 1)..data], .. length, .. bytes[data..]];
+            }
+            long size = 0;
+            for (var shift = 0; data < bytes.Length && shift < 56; shift += 7)
+            {
+                size |= (long)(bytes[data] & 127) << shift;
+                if (bytes[data++] < 128)
+                    break;
+            }
+            if (size > bytes.Length - data)
+                break;
+            at = data + (int)size;
+        }
+        return bytes;
     }
 
     internal static async Task<PictureIndex?> ReadFileAsync(byte[] head, Func<long, int, Task<byte[]>> read)
@@ -175,7 +210,8 @@ public sealed class Mp4Index : PictureIndex
                 }
                 first += inChunk;
             }
-            if (pictures.Count == 0)
+            // One for a whole film, as open groups of AV1 leave it: it would stand for every moment.
+            if (pictures.Count == 0 || pictures.Count == 1 && length > 60L * scale)
                 continue;
 
             return new Mp4Index
@@ -229,6 +265,9 @@ public sealed class Mp4Index : PictureIndex
                     at = Copy(at + 3, BinaryPrimitives.ReadUInt16BigEndian(b.AsSpan(at + 1)));
                 return ("hevc", sets.ToArray(), (b[hevc.From + 21] & 3) + 1, hdr);
             }
+            // The mark a picture starts with, which an MP4 leaves out, then the settings as they are.
+            if (Find(b, inside, "av1C") is { } av1)
+                return ("obu", [0x12, 0x00, .. b.AsSpan(av1.From + 4, av1.To - av1.From - 4)], 0, hdr);
         }
         return null;
     }

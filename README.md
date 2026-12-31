@@ -71,7 +71,7 @@ An approved request adds the movie or series to your library, and Seerr marks it
 Streams show preview pictures while you drag along the playback bar, in every client that supports Jellyfin's trickplay images. Turn on **Enable trickplay image extraction** in the settings of the libraries Gelato uses; nothing has to be generated first. Gelato downloads the few hundred kilobytes around the spot you're at and keeps the picture for the next time, until the stream or the title is gone.
 
 - With **Make all scrubbing previews while a stream plays** on the **Playback** tab, Gelato also makes the ones nobody has asked for yet, so the next person has them all. That downloads up to about 700 MB more for a 4K movie, so it's off by default.
-- A few files get no previews: ones without an index, and AV1 in an MP4.
+- A few files get no previews: ones without an index.
 - Previews are extra downloads from your debrid service, and a service may stop answering an address that asks too much of it. Gelato uses at most two connections per server and stops for half an hour when one doesn't answer.
 
 ### RemuxDB
