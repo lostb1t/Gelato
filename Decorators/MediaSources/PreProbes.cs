@@ -87,19 +87,22 @@ internal sealed class PreProbes(
     /// <summary>A pre-probe that has not started: it waits out its delay or for a slot.</summary>
     private sealed record PendingPreProbe(Guid Title, CancellationTokenSource Left);
 
-    // One per user and kind, a source that still needs its probe or one that has it: the next
+    // One per user, device and kind, a source that still needs its probe or one that has it: the next
     // version of the title replaces it, so flicking through the versions probes the one that is
     // stopped on, and so does the next title's page. Pages the user had left kept their place in
     // the queue, and the page open now was prepared after all of them.
     // Two kinds, as a reloaded web client asks for the title played before once more, right after
     // the open page's: that one is probed, and ended the preparation of the page that was not.
+    // Per device, as a page opened on the phone does not mean the one on the TV was left. A request
+    // that names no device shares one place per user. An entry goes when its probe starts or is
+    // dropped, so none is left of a device that is gone.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
-        (Guid User, bool Probed),
+        (Guid User, string Device, bool Probed),
         PendingPreProbe
     > _pendingPreProbe = new();
 
-    /// <summary>Ends the user's waiting pre-probe of that kind when its title is, or is not, this one.</summary>
-    private void EndPending((Guid User, bool Probed) place, Guid title, bool same)
+    /// <summary>Ends the device's waiting pre-probe of that kind when its title is, or is not, this one.</summary>
+    private void EndPending((Guid User, string Device, bool Probed) place, Guid title, bool same)
     {
         if (
             _pendingPreProbe.TryGetValue(place, out var left)
@@ -117,11 +120,11 @@ internal sealed class PreProbes(
     /// <summary>The pre-probes under way, by <see cref="PreProbeKey"/>.</summary>
     internal System.Collections.Concurrent.ConcurrentDictionary<string, Task> Running => _preProbing;
 
-    internal void SchedulePreProbe(BaseItem item, MediaSourceInfo source, User user)
+    internal void SchedulePreProbe(BaseItem item, MediaSourceInfo source, User user, string device)
     {
         // Also when nothing is probed for this page: the other title's page was left either way.
         var title = (item as Video)?.PrimaryVersionId ?? item.Id;
-        var place = (User: user.Id, Probed: !PlaybackPreparation.NeedsProbe(source));
+        var place = (User: user.Id, Device: device, Probed: !PlaybackPreparation.NeedsProbe(source));
         EndPending(place, title, same: false);
 
         if (
@@ -139,7 +142,7 @@ internal sealed class PreProbes(
         }
 
         // Another version of this title, of the other kind, was passed on the way.
-        EndPending((user.Id, !place.Probed), title, same: true);
+        EndPending(place with { Probed = !place.Probed }, title, same: true);
 
         // Kept now: the page's answer hides the link from the client in this very source.
         var link = source.Path;
@@ -191,7 +194,7 @@ internal sealed class PreProbes(
     /// and looks its segments up. Does nothing for a source already being prepared.
     /// </summary>
     /// <param name="pending">
-    /// The page's place in the queue, which the user's next page ends until a slot is taken; null
+    /// The page's place in the queue, which the device's next page ends until a slot is taken; null
     /// for the next episode, which no page is open for.
     /// </param>
     /// <param name="place">Where <paramref name="pending"/> waits.</param>
@@ -201,7 +204,7 @@ internal sealed class PreProbes(
         string? link,
         User user,
         PendingPreProbe? pending,
-        (Guid User, bool Probed) place = default
+        (Guid User, string Device, bool Probed) place = default
     )
     {
         var key = PreProbeKey(source);
