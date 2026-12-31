@@ -606,7 +606,7 @@ public sealed class InstantTrickplay(
             || library.Value.GetItemById(primary) is not Video title
         )
             return [];
-        var size = item.Size is > 0 ? item.Size.Value : long.MaxValue;
+        var size = SizeOf(item) is > 0 and { } known ? known : long.MaxValue;
         // A link is its user's: only versions everyone who has this one has too.
         var users = item.GelatoData<List<Guid>>("userIds") ?? [];
         return
@@ -618,16 +618,19 @@ public sealed class InstantTrickplay(
                 .Where(v =>
                     v.Id != item.Id
                     && !users.Except(v.GelatoData<List<Guid>>("userIds") ?? []).Any()
-                    && v.Size > 300_000_000
-                    && v.Size < size / 2
+                    && SizeOf(v) is > 300_000_000 and { } other
+                    && other < size / 2
                     && !v.IsUncachedStream()
                     && !StreamLinks.IsOnStreamingServer(v.Path)
                 )
-                .OrderBy(v => v.Size)
+                .OrderBy(SizeOf)
                 .Select(v => StreamLinks.AsHttpUri(v.Path))
                 .OfType<Uri>()
                 .Take(4),
         ];
+
+        // Only RemuxDB fills a row's size: for a file it does not know, what the addon says.
+        static long? SizeOf(BaseItem row) => row.Size is > 0 ? row.Size : row.GelatoData<long?>("videoSize");
     }
 
     /// <summary>A device that asks for a stream's previews: two that watch it do not push each other aside.</summary>
@@ -1380,6 +1383,12 @@ public sealed class InstantTrickplay(
                         owner._log.LogDebug("Previews: a lighter version is {Off:F1} s off", off);
                         if (source.Index is null || off > 1.5)
                             continue;
+                        // What the addon says about its size can be wrong.
+                        if (own.Size > 0 && source.Size >= own.Size)
+                        {
+                            owner._log.LogDebug("Previews: a lighter version is not lighter");
+                            continue;
+                        }
                         if (!await SameCutAsync(own, index, source, source.Index).ConfigureAwait(false))
                             continue;
                         owner._log.LogDebug("Previews: the lighter version is the same cut, used from here on");
