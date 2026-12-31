@@ -78,6 +78,21 @@ public sealed class GelatoSeriesProvider : IRemoteMetadataProvider<Series, Serie
             return;
         }
 
+        // The scan that finds a local series has not numbered its files yet, and Gelato would fill the
+        // slots they are about to hold. Left to a later scan, the series page or the sync task.
+        // Asked before anything is waited for: the scan goes on meanwhile.
+        var isLocal = !series.HasStremioId();
+        try
+        {
+            if (isLocal && _manager.ExtendsLocalTree(cfg, series) && _manager.IsNewInScan(series))
+                return;
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Could not tell whether {Name} is new, skipping its sync", series.Name);
+            return;
+        }
+
         if (!await stremio.IsReady().ConfigureAwait(false))
         {
             _log.LogWarning("Gelato is not ready");
@@ -103,8 +118,6 @@ public sealed class GelatoSeriesProvider : IRemoteMetadataProvider<Series, Serie
 
         // Update cache before syncing
         _cache.Set(GelatoCache.SeriesSync, series.Id.ToString(), now);
-
-        var isLocal = !series.HasStremioId();
 
         if (series.IsChannelItem() || (isLocal && !_manager.ExtendsLocalTree(cfg, series)))
             return;
@@ -246,11 +259,6 @@ public sealed class GelatoSeriesProvider : IRemoteMetadataProvider<Series, Serie
             return false;
         }
 
-        var libraryOptions = _libraryManager.GetLibraryOptions(series);
-        var typeOptions = libraryOptions.GetTypeOptions(series.GetType().Name);
-
-        // Check if this metadata fetcher is enabled in the library options
-        return typeOptions?.MetadataFetchers?.Contains(Name, StringComparer.OrdinalIgnoreCase)
-            ?? false;
+        return _manager.IsGelatoMetadataEnabled(series, series);
     }
 }
