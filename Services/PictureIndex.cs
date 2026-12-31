@@ -13,7 +13,7 @@ public abstract class PictureIndex
     /// <summary>The length the file says it has; 0 when it does not say.</summary>
     public double Seconds { get; protected init; }
 
-    /// <summary>How much after a full picture its decoder needs: AV1 may show it only with a later one.</summary>
+    /// <summary>How much after a full picture its decoder needs: AV1 in a Matroska file may show it only with a later one.</summary>
     public int After { get; protected init; }
     public Picture[] Pictures { get; protected init; } = [];
 
