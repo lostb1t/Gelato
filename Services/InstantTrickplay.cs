@@ -396,7 +396,7 @@ public sealed class InstantTrickplay(
             // never again: it gets one per stretch, made at the pace of the ones made ahead.
             var stretch = Math.Max(1, info.ThumbnailCount / AtMost);
             await stream.Want(index / stretch * stretch, info.ThumbnailCount, WaitForAll).ConfigureAwait(false);
-            return Instead(stream.Near(index, stretch * 2));
+            return Closest(stretch * 2);
         }
 
         // A spot someone only passes on the way is not worth a download. Neither are those of an
@@ -405,7 +405,7 @@ public sealed class InstantTrickplay(
         for (var waited = 0; waited < Dwell.TotalMilliseconds && asker.AskedSince(turn) == 0; waited += 20)
             await Task.Delay(20).ConfigureAwait(false);
         if (asker.AskedSince(turn) > 0)
-            return Instead(stream.Near(index, 12));
+            return Closest(12);
 
         var made = stream.Ask(asker, index, info.ThumbnailCount);
         // Browsers ask for six files at a time: while someone drags along the bar, each spot they
@@ -430,7 +430,11 @@ public sealed class InstantTrickplay(
 
         var ok = made.IsCompletedSuccessfully && made.Result;
         _log.LogDebug("Preview {Index}: {Result} after {Ms} ms", index, ok ? "made" : "none", watch.ElapsedMilliseconds);
-        return ok ? Itself(stream.FileOf(index)) : Instead(stream.Near(index, 12));
+        return ok ? Itself(stream.FileOf(index)) : Closest(12);
+
+        // The one asked for can be there by now: made ahead, or for another device.
+        string? Closest(int within) =>
+            File.Exists(stream.FileOf(index)) ? Itself(stream.FileOf(index)) : Instead(stream.Near(index, within));
     }
 
     /// <summary>The preview that was asked for: going over the same spot again takes no request.</summary>
