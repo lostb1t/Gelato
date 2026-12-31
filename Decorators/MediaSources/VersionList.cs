@@ -257,7 +257,9 @@ internal sealed class VersionList(
             )
         )
         {
-            decorator.PreProbes.SchedulePreProbe(item, sources[0], user);
+            var device =
+                _http.ReadRequest(ctx => ctx.User.FindFirst("Jellyfin-DeviceId")?.Value, null) ?? "";
+            decorator.PreProbes.SchedulePreProbe(item, sources[0], user, device);
         }
 
         return sources;
