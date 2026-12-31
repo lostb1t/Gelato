@@ -1410,11 +1410,12 @@ public sealed class GelatoManager(
     }
 
     /// <summary>
-    /// Whether the library of <paramref name="folder"/>, the folder the insert put
-    /// <paramref name="item"/> in, runs Gelato's metadata provider for the item's type, by the
-    /// rule Jellyfin's refresh decides it with. With several libraries of a type, each has its own.
+    /// Whether the library of <paramref name="folder"/> runs Gelato's metadata provider for the type
+    /// of <paramref name="item"/>, by the rule Jellyfin's refresh decides it with: a library whose
+    /// settings were never saved runs it, unless the server's settings turn it off. An insert passes
+    /// the folder it put the item in: with several libraries of a type, each has its own.
     /// </summary>
-    private bool IsGelatoMetadataEnabled(Folder folder, BaseItem item)
+    public bool IsGelatoMetadataEnabled(Folder folder, BaseItem item)
     {
         var typeOptions = libraryManager
             .GetLibraryOptions(folder)
@@ -2805,8 +2806,30 @@ public sealed class GelatoManager(
     /// empty and fills the ones the files are about to hold.
     /// </remarks>
     public bool IsBeingScanned(Series series) =>
-        provider.GetRefreshProgress(series.Id) is not null
-        || series.GetParents().Any(p => provider.GetRefreshProgress(p.Id) is not null);
+        provider.GetRefreshProgress(series.Id) is not null || IsFolderBeingScanned(series);
+
+    private bool IsFolderBeingScanned(Series series) =>
+        series.GetParents().Any(p => provider.GetRefreshProgress(p.Id) is not null);
+
+    /// <summary>
+    /// Whether a scan of a folder above the series has just found it: none of its episodes has a
+    /// number yet, neither one of its files nor one Gelato added.
+    /// </summary>
+    public bool IsNewInScan(Series series) =>
+        IsFolderBeingScanned(series)
+        && libraryManager
+            .GetItemList(
+                new InternalItemsQuery
+                {
+                    AncestorIds = [series.Id],
+                    IncludeItemTypes = [BaseItemKind.Episode],
+                    Recursive = true,
+                    IsDeadPerson = true,
+                    MinIndexNumber = 0,
+                    Limit = 1,
+                }
+            )
+            .Count == 0;
 
     /// <summary>
     /// The episode numbers an episode holds in its season: its own, and for a file of several
