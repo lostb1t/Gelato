@@ -16,7 +16,6 @@ public class InsertActionFilter(
     GelatoManager manager,
     IUserManager userManager,
     ILibraryManager libraryManager,
-    PendingSearchTitles pendingTitles,
     ParentalRatings parental,
     SearchActionFilter search,
     SeriesLookupsAhead seriesLookups,
@@ -263,19 +262,14 @@ public class InsertActionFilter(
                     false,
                     ct,
                     copy,
-                    savePeople: true
+                    savePeople: true,
+                    pending: pending
                 );
             }
         );
 
         if (baseItem is not null && created)
-        {
             log.LogInformation("inserted new media: {Name}", baseItem.Name);
-
-            // Opened, not played: may stay out of the library's listings for now.
-            if (pending)
-                pendingTitles.Add(baseItem);
-        }
 
         return baseItem;
     }

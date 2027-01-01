@@ -1251,6 +1251,10 @@ public sealed class GelatoManager(
     /// The people are saved before this returns, not only by the metadata refresh: the page of a
     /// title opened from search shows its cast on the first load.
     /// </param>
+    /// <param name="pending">
+    /// The title was opened, not played: it may stay out of the library's listings for now
+    /// (<see cref="PendingSearchTitles.Add"/>).
+    /// </param>
     public async Task<(BaseItem? Item, bool Created)> InsertMeta(
         Folder parent,
         StremioMeta meta,
@@ -1260,7 +1264,8 @@ public sealed class GelatoManager(
         bool queueRefreshItem,
         CancellationToken ct,
         bool copy = false,
-        bool savePeople = false
+        bool savePeople = false,
+        bool pending = false
     )
     {
         var mediaType = meta.Type;
@@ -1385,6 +1390,11 @@ public sealed class GelatoManager(
         // type: elsewhere the refresh would replace them with another provider's.
         if (savePeople && IsGelatoMetadataEnabled(parent, baseItem))
             await SavePeopleAsync(baseItem, meta, ct).ConfigureAwait(false);
+
+        // After the watch state is back, which keeps a title from being marked, and before the
+        // refresh starts: the mark is a save, and waited for the refresh's own ones.
+        if (pending)
+            pendingTitles.Add(baseItem);
 
         if (refreshItem)
         {
