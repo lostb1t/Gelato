@@ -1847,6 +1847,12 @@ public sealed class GelatoManager(
         var acceptable = streams
             .Select(s =>
             {
+                if (s.IsInfo())
+                {
+                    _log.LogDebug("Info entry, no stream, skipping {StreamName}", s.Name);
+                    return null;
+                }
+
                 s.UseStreamingServer(GelatoPlugin.Instance!.Configuration.StreamingServerUrl);
 
                 // First: a torrent without a link is no invalid stream.
