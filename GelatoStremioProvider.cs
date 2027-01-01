@@ -1799,6 +1799,16 @@ public class StremioStream
             : null;
 
     /// <summary>
+    /// Whether the entry is a button rather than a stream of the title, such as "Refresh Library"
+    /// (AIOStreams' <c>streamData.type</c>). Its link is as valid as a stream's.
+    /// </summary>
+    public bool IsInfo() =>
+        StreamData is { ValueKind: JsonValueKind.Object } data
+        && data.TryGetProperty("type", out var type)
+        && type.ValueKind == JsonValueKind.String
+        && type.ValueEquals("info");
+
+    /// <summary>
     /// What identifies the stream's file for RemuxDB. The torrent comes from AIOStreams'
     /// stream data, or from a URL that carries its info hash as a path segment (Torrentio and
     /// similar debrid resolve URLs).

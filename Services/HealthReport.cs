@@ -133,7 +133,7 @@ public sealed class HealthReport(
             "hide unreleased",
             OnOff(cfg.FilterUnreleased) + $", {Number(cfg.FilterUnreleasedBufferDays)} days more"
         );
-        yield return ("hide unplayed search titles", OnOff(cfg.HideUnplayedSearchTitles));
+        yield return ("add opened search results", cfg.AddSearchTitles.ToString());
         yield return ("lazy images", OnOff(cfg.LazyImages));
         yield return ("RemuxDB", OnOff(cfg.RemuxDbEnabled));
         yield return ("probe ahead", OnOff(cfg.PreProbe));

@@ -300,13 +300,13 @@ public sealed class GelatoItemRepository(
     }
 
     /// <summary>
-    /// Leaves the titles opened from search and never played out of a listing, unless the listing
-    /// is a search: a search still finds them.
+    /// Leaves the titles opened from search and not added to the library yet out of a listing,
+    /// unless the listing is a search: a search still finds them.
     /// </summary>
     private void ExcludePending(InternalItemsQuery filter)
     {
         if (
-            !GelatoPlugin.Instance!.Configuration.HideUnplayedSearchTitles
+            !GelatoPlugin.Instance!.Configuration.HidesSearchTitles
             || _http.ReadRequest(ctx => ctx.IsSearchRequest(), true)
         )
             return;
@@ -349,7 +349,7 @@ public sealed class GelatoItemRepository(
     /// series' seasons and episodes with it. Empty while the setting is off.
     /// </summary>
     public IReadOnlySet<Guid> GetPendingIds() =>
-        GelatoPlugin.Instance?.Configuration.HideUnplayedSearchTitles == true
+        GelatoPlugin.Instance?.Configuration.HidesSearchTitles == true
             ? GetPending().Set
             : new HashSet<Guid>();
 

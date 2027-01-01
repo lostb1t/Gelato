@@ -271,8 +271,8 @@ public class InsertActionFilter(
         {
             log.LogInformation("inserted new media: {Name}", baseItem.Name);
 
-            // Opened, not played: kept out of the library's listings until someone plays it.
-            if (pending && GelatoPlugin.Instance!.Configuration.HideUnplayedSearchTitles)
+            // Opened, not played: may stay out of the library's listings for now.
+            if (pending)
                 pendingTitles.Add(baseItem);
         }
 
