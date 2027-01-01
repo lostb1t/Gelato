@@ -46,7 +46,9 @@ internal sealed class PreProbes(
     {
         public void Dispose()
         {
-            owner._preProbing.TryRemove(key, out _);
+            // Only its own entry: a claim given back early is disposed again at the end of its
+            // scope, when another playback may hold one for the same source.
+            owner._preProbing.TryRemove(KeyValuePair.Create(key, done.Task));
             done.TrySetResult();
         }
     }

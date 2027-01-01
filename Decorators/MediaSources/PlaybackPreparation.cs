@@ -504,6 +504,9 @@ internal sealed class PlaybackPreparation(
                         "A stream of {Item} did not start: its probe found no video",
                         item.Name
                     );
+                    // Its probe is over. With no other stream left the playback comes back to
+                    // this one, and would wait for its own claim for good.
+                    claim?.Dispose();
                     return await PlayNextAsync().ConfigureAwait(false);
                 }
             }
@@ -519,6 +522,8 @@ internal sealed class PlaybackPreparation(
                 && NeedsProbe(selected, ResolveOwnerFor(selected, item))
             )
             {
+                // As above: the playback may come back to the stream just probed.
+                claim?.Dispose();
                 return await GetPlaybackMediaSourcesCore(
                         item,
                         user,
