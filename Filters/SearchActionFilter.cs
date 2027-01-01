@@ -749,27 +749,30 @@ public class SearchActionFilter(
             var matches = FindMatches(libraryItems, baseItem);
 
             // The items are looked up by id, which Jellyfin does not limit to the libraries the
-            // user may open. A title held only where this user is not allowed answered with that
-            // item, and opening it answered 404: it is no result for them. Its meta is kept all the
-            // same, for a client that holds the result's id from before (see below).
+            // user may open. A title held in a library this user cannot open is not visible to
+            // them: if any match is a Gelato placeholder (gelato://), there is no second id for
+            // it, so it is no result for them (its meta is still kept for a client that holds the
+            // result's id from before). If the title is held only as local files in restricted
+            // libraries (even if matched with a Stremio id via EnableMixed), it is treated as
+            // missing for this user so a stand-in result is returned and opening it adds a Gelato
+            // copy to their library (lostb1t/Gelato#433).
             var visible =
                 user is null ? matches : matches.Where(m => m.IsVisibleStandalone(user)).ToList();
-            if (visible.Count == 0 && matches.Count > 0)
+            var existing = visible.FirstOrDefault(m => manager.IsWithinScope(scope, m));
+
+            // A title another library holds is not a result of a search inside this one: the
+            // item is not in the scope. For a Gelato placeholder (gelato://) that cannot be
+            // otherwise: its id is the title's, there is no second one, and opening a stand-in
+            // would redirect to it. A title held only as files elsewhere (outside the scope or in
+            // a restricted library) is a result here, and opening it adds a Gelato copy to this
+            // library (lostb1t/Gelato#261, lostb1t/Gelato#433): the user's file library stays as
+            // it is.
+            var copy = existing is null && matches.Count > 0;
+            if (copy && matches.Any(m => m.Path.IsGelatoUri()))
             {
                 manager.SaveStremioMeta(searchId, meta);
                 continue;
             }
-
-            var existing = visible.FirstOrDefault(m => manager.IsWithinScope(scope, m));
-
-            // A title another library holds is not a result of a search inside this one: the
-            // item is not in the scope. For a Gelato item that cannot be otherwise: its id is the
-            // title's, there is no second one, and opening a stand-in would redirect to it. A
-            // title held only as files elsewhere is a result here, and opening it adds a Gelato
-            // copy to this library (lostb1t/Gelato#261): the user's file library stays as it is.
-            var copy = existing is null && matches.Count > 0;
-            if (copy && matches.Any(m => m.HasStremioId()))
-                continue;
 
             var dto =
                 existing is not null && covered.Add(existing.Id)

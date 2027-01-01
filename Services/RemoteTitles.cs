@@ -360,9 +360,23 @@ public sealed class RemoteTitles(
                     !hidden.Contains(m.Id) && (user is null || m.IsVisibleStandalone(user))
                 )
                     is { } visible
-                && seen.Add(visible.Id)
             )
-                lead.Add(visible);
+            {
+                if (seen.Add(visible.Id))
+                    lead.Add(visible);
+            }
+            else if (
+                !matches.Any(m => m.Path.IsGelatoUri())
+                && !matches.Any(m =>
+                    hidden.Contains(m.Id) && (user is null || m.IsVisibleStandalone(user))
+                )
+                && standIns < standInLimit
+                && seen.Add(title.Item.Id)
+            )
+            {
+                standIns++;
+                lead.Add(title);
+            }
         }
 
         return lead;
