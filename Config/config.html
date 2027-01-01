@@ -245,12 +245,14 @@
                 </label>
                 <div class="fieldDescription">"More like this" on a movie or series starts with TMDB's recommendations for it, and the Suggestions tab of Movies adds TMDB's picks to each row: up to half of them titles you don't have yet. They open like search results. A title or row seen for the first time may only show them the next time. Works only while the search above is on.</div>
               </div>
-              <div class="checkboxContainer checkboxContainer-withDescription gelatoNested" id="hideUnplayedSearchTitlesSetting">
-                <label>
-                  <input is="emby-checkbox" type="checkbox" id="chkHideUnplayedSearchTitles" />
-                  <span>Keep opened search results out of the library until played</span>
-                </label>
-                <div class="fieldDescription">A search result you open stays out of the library, the home screen rows, and the counts until someone plays or keeps it (favorite, watchlist, collection, or playlist). Search still finds it. Gelato removes it after 5 days if nobody does.</div>
+              <div class="inputContainer gelatoNested" id="addSearchTitlesSetting">
+                <label class="inputLabel inputLabelUnfocused" for="selAddSearchTitles">Add opened search results to the library:</label>
+                <select is="emby-select" id="selAddSearchTitles" class="emby-select emby-select-withcolor">
+                  <option value="RightAway">Right away</option>
+                  <option value="WithStreams">When they have streams</option>
+                  <option value="WhenPlayed">When played</option>
+                </select>
+                <div class="fieldDescription">Until it's added, a search result you open stays out of the library, the home screen rows, and the counts. Search still finds it, and Gelato removes it after 5 days. <b>When they have streams</b> adds a movie as soon as your addon lists a stream for it, and a series right away. Playing or keeping a title (favorite, watchlist, collection, or playlist) always adds it.</div>
               </div>
             </div>
 

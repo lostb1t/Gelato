@@ -42,7 +42,8 @@ public sealed class GelatoManager(
     GelatoCache cache,
     IBaseItemManager baseItemManager,
     StreamSyncLog syncLog,
-    PreviewFiles previews
+    PreviewFiles previews,
+    PendingSearchTitles pendingTitles
 )
 {
     public const string StreamTag = "gelato-stream";
@@ -1454,7 +1455,18 @@ public sealed class GelatoManager(
         BaseItem item,
         MetadataRefreshOptions options,
         CancellationToken ct
-    ) => TrackInsertRefresh(item, token => provider.RefreshFullItem(item, options, token), ct);
+    ) =>
+        TrackInsertRefresh(
+            item,
+            async token =>
+            {
+                await provider.RefreshFullItem(item, options, token).ConfigureAwait(false);
+                // The title's page syncs its streams meanwhile, and the refresh can have saved the
+                // mark back that the sync took off.
+                pendingTitles.ReleaseWithStreams(item.Id);
+            },
+            ct
+        );
 
     /// <summary>
     /// Runs the refresh of a title just put into the library where a deletion of the title stops
@@ -1693,6 +1705,14 @@ public sealed class GelatoManager(
                 ct
             )
             .ConfigureAwait(false);
+
+        // It has streams: a title opened from search that waited for some is in the library now.
+        if (
+            count > 0
+            && GelatoPlugin.Instance!.Configuration.AddSearchTitles == AddSearchTitlesMode.WithStreams
+        )
+            pendingTitles.Release(item);
+
         return count;
     }
 

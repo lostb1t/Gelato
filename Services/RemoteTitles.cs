@@ -280,14 +280,14 @@ public sealed class RemoteTitles(
 
     /// <summary>
     /// What the library's listings hide, so no recommendation either: the titles opened from
-    /// search and never played, and with the unreleased filter on, the unreleased ones.
+    /// search and not added yet, and with the unreleased filter on, the unreleased ones.
     /// </summary>
     public HashSet<Guid> HiddenIds(PluginConfiguration cfg)
     {
         var hidden = new HashSet<Guid>();
         if (itemRepository is GelatoItemRepository repository)
         {
-            if (GelatoPlugin.Instance?.Configuration.HideUnplayedSearchTitles == true)
+            if (GelatoPlugin.Instance?.Configuration.HidesSearchTitles == true)
                 hidden.UnionWith(repository.GetPendingIds());
             if (cfg.FilterUnreleased)
                 hidden.UnionWith(repository.GetUnreleasedIds(cfg.FilterUnreleasedBufferDays));

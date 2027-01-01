@@ -104,7 +104,7 @@ export default function (view) {
   const chkLazyImages = page.querySelector('#chkLazyImages');
   const chkPersonRemoteTitles = page.querySelector('#chkPersonRemoteTitles');
   const chkRecommendedRemoteTitles = page.querySelector('#chkRecommendedRemoteTitles');
-  const chkHideUnplayedSearchTitles = page.querySelector('#chkHideUnplayedSearchTitles');
+  const selAddSearchTitles = page.querySelector('#selAddSearchTitles');
   const chkSearchFilesFirst = page.querySelector('#chkSearchFilesFirst');
   const chkPreProbe = page.querySelector('#chkPreProbe');
   const chkRefreshVersionsAfterProbe = page.querySelector('#chkRefreshVersionsAfterProbe');
@@ -301,10 +301,10 @@ export default function (view) {
     page.querySelector('#personRemoteTitlesSetting').classList.toggle('gelatoNested-off', off);
     chkRecommendedRemoteTitles.disabled = off;
     page.querySelector('#recommendedRemoteTitlesSetting').classList.toggle('gelatoNested-off', off);
-    chkHideUnplayedSearchTitles.disabled = off;
+    selAddSearchTitles.disabled = off;
     chkSearchFilesFirst.disabled = off;
     page.querySelector('#searchFilesFirstSetting').classList.toggle('gelatoNested-off', off);
-    page.querySelector('#hideUnplayedSearchTitlesSetting').classList.toggle('gelatoNested-off', off);
+    page.querySelector('#addSearchTitlesSetting').classList.toggle('gelatoNested-off', off);
   }
 
   function showUserPersonRemoteTitles() {
@@ -1074,7 +1074,7 @@ export default function (view) {
       if (chkLazyImages) chkLazyImages.checked = cfg.LazyImages ?? false;
       if (chkPersonRemoteTitles) chkPersonRemoteTitles.checked = cfg.PersonRemoteTitles ?? true;
       chkRecommendedRemoteTitles.checked = cfg.RecommendedRemoteTitles ?? true;
-      chkHideUnplayedSearchTitles.checked = cfg.HideUnplayedSearchTitles ?? false;
+      selAddSearchTitles.value = cfg.AddSearchTitles ?? 'RightAway';
       chkSearchFilesFirst.checked = cfg.SearchFilesFirst ?? false;
       showPersonRemoteTitles();
       if (chkPreProbe) chkPreProbe.checked = cfg.PreProbe ?? true;
@@ -1129,7 +1129,7 @@ export default function (view) {
       cfg.LazyImages = chkLazyImages.checked;
       cfg.PersonRemoteTitles = chkPersonRemoteTitles.checked;
       cfg.RecommendedRemoteTitles = chkRecommendedRemoteTitles.checked;
-      cfg.HideUnplayedSearchTitles = chkHideUnplayedSearchTitles.checked;
+      cfg.AddSearchTitles = selAddSearchTitles.value;
       cfg.SearchFilesFirst = chkSearchFilesFirst.checked;
       cfg.PreProbe = chkPreProbe.checked;
       cfg.RefreshVersionsAfterProbe = chkRefreshVersionsAfterProbe.checked;

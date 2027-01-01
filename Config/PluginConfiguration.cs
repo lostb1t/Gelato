@@ -6,6 +6,22 @@ using Microsoft.Extensions.Logging;
 
 namespace Gelato.Config;
 
+/// <summary>When a title opened from search is added to the library.</summary>
+public enum AddSearchTitlesMode
+{
+    /// <summary>With the opening.</summary>
+    RightAway,
+
+    /// <summary>
+    /// A movie once a stream sync found a stream for it. A series with the opening: its page asks
+    /// for no streams.
+    /// </summary>
+    WithStreams,
+
+    /// <summary>Once someone plays or keeps it.</summary>
+    WhenPlayed,
+}
+
 public class PluginConfiguration : BasePluginConfiguration
 {
     public string MoviePath { get; set; } = Path.Combine(Path.GetTempPath(), "gelato", "movies");
@@ -76,12 +92,36 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool RecommendedRemoteTitles { get; set; } = true;
 
     /// <summary>
-    /// A title put into the library because someone opened it from search stays out of the
-    /// library's listings until someone plays it, marks it a favourite, likes it (a watchlist)
-    /// or adds it to a collection or playlist, and is removed again when nobody did within
-    /// <see cref="RemoveUnplayedSearchTitlesDays"/>. Search still finds it.
+    /// When a title opened from search shows in the library. Until then it is stored but stays
+    /// out of the library's listings, search still finds it, and it is removed again after
+    /// <see cref="RemoveUnplayedSearchTitlesDays"/>. In every mode it is added once someone plays
+    /// it, marks it a favourite, likes it (a watchlist) or adds it to a collection or playlist.
     /// </summary>
-    public bool HideUnplayedSearchTitles { get; set; } = false;
+    public AddSearchTitlesMode AddSearchTitles { get; set; } = AddSearchTitlesMode.RightAway;
+
+    /// <summary>Whether titles opened from search can be hidden (<see cref="AddSearchTitles"/>).</summary>
+    [JsonIgnore]
+    [XmlIgnore]
+    public bool HidesSearchTitles => AddSearchTitles != AddSearchTitlesMode.RightAway;
+
+    /// <summary>
+    /// The checkbox <see cref="AddSearchTitles"/> replaced, read from a configuration file saved
+    /// before and never written. Not in the JSON: a settings page the browser kept from before the
+    /// update would switch the setting back with it.
+    /// </summary>
+    [JsonIgnore]
+    public bool HideUnplayedSearchTitles
+    {
+        get => false;
+        set
+        {
+            if (value)
+                AddSearchTitles = AddSearchTitlesMode.WhenPlayed;
+        }
+    }
+
+    /// <summary>Keeps the old setting out of the file (asked by the XML serializer).</summary>
+    public bool ShouldSerializeHideUnplayedSearchTitles() => false;
 
     /// <summary>
     /// How many days a title opened from search stays hidden before it is removed. Not on the
@@ -307,7 +347,7 @@ public class UserConfig
             SearchFilesFirst = baseConfig.SearchFilesFirst,
             FilterUnreleased = baseConfig.FilterUnreleased,
             FilterUnreleasedBufferDays = baseConfig.FilterUnreleasedBufferDays,
-            HideUnplayedSearchTitles = baseConfig.HideUnplayedSearchTitles,
+            AddSearchTitles = baseConfig.AddSearchTitles,
             RemoveUnplayedSearchTitlesDays = baseConfig.RemoveUnplayedSearchTitlesDays,
             DisableSourceCount = baseConfig.DisableSourceCount,
             FFmpegAnalyzeDuration = baseConfig.FFmpegAnalyzeDuration,

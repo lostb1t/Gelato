@@ -1,3 +1,4 @@
+using Gelato.Config;
 using Gelato.Decorators;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
@@ -9,9 +10,9 @@ using Microsoft.Extensions.Hosting;
 namespace Gelato.Services;
 
 /// <summary>
-/// The titles put into the library because someone opened them from search, and that nobody has
-/// played, marked a favourite or added to a collection or playlist since
-/// (<see cref="Config.PluginConfiguration.HideUnplayedSearchTitles"/>). Listings leave them out
+/// The titles stored because someone opened them from search, and that nobody has played, marked a
+/// favourite or added to a collection or playlist since, nor, where that is enough, a stream was
+/// found for (<see cref="PluginConfiguration.AddSearchTitles"/>). Listings leave them out
 /// (<see cref="GelatoItemRepository.GetPendingIds"/>), and
 /// <see cref="ScheduledTasks.RemoveUnplayedSearchTitlesTask"/> deletes them after a while.
 /// </summary>
@@ -38,18 +39,53 @@ public sealed class PendingSearchTitles(
         item.Tags?.Contains(Tag, StringComparer.OrdinalIgnoreCase) ?? false;
 
     /// <summary>
-    /// Marks a title just opened from search, unless someone has played it or marked it a
-    /// favourite: Jellyfin gives a title it deleted before its watch state back, without a save
-    /// that would take the mark off again.
+    /// Marks a title just opened from search when <see cref="PluginConfiguration.AddSearchTitles"/>
+    /// has it wait, unless someone has played it or marked it a favourite: Jellyfin gives a title
+    /// it deleted before its watch state back, without a save that would take the mark off again.
     /// </summary>
     public void Add(BaseItem item)
     {
-        if (IsPending(item) || HasBeenUsed(item))
+        if (
+            Mode == AddSearchTitlesMode.RightAway
+            || (Mode == AddSearchTitlesMode.WithStreams && item is Series)
+            || IsPending(item)
+            || HasBeenUsed(item)
+        )
             return;
 
         item.Tags = [.. item.Tags ?? [], Tag];
         Save(item);
+        // Another request may have found the movie and synced its streams before the mark was set.
+        ReleaseWithStreams(item.Id);
     }
+
+    /// <summary>
+    /// Takes the mark off a title that waits for streams and has some, and off a series, which
+    /// does not wait for any. For the moments a stream sync's own release can miss: the mark set
+    /// after the sync, a metadata refresh that read the tags before it and saved them after it, a
+    /// title hidden before the setting was changed. Does nothing in the other modes.
+    /// </summary>
+    /// <returns>Whether the title was released.</returns>
+    public bool ReleaseWithStreams(Guid id)
+    {
+        if (
+            Mode != AddSearchTitlesMode.WithStreams
+            || libraryManager.Value.GetItemById(id) is not { } item
+            // The database too: it can hold a mark the item in memory no longer has.
+            || !(IsPending(item) || Ids().Contains(id))
+            || !(item is Series || HasStreams(id))
+        )
+            return false;
+
+        Unmark(item);
+        return true;
+    }
+
+    private bool HasStreams(Guid id) =>
+        lookup.VersionOwners([id]).TryGetValue(id, out var versions) && versions.StreamRows.Count > 0;
+
+    private static AddSearchTitlesMode Mode =>
+        GelatoPlugin.Instance?.Configuration.AddSearchTitles ?? AddSearchTitlesMode.RightAway;
 
     /// <summary>
     /// Takes the mark off the title <paramref name="item"/> belongs to: the item itself, a stream
@@ -78,7 +114,15 @@ public sealed class PendingSearchTitles(
         )
             return;
 
-        item.Tags = [.. item.Tags.Where(t => !t.Equals(Tag, StringComparison.OrdinalIgnoreCase))];
+        Unmark(item);
+    }
+
+    private void Unmark(BaseItem item)
+    {
+        item.Tags =
+        [
+            .. (item.Tags ?? []).Where(t => !t.Equals(Tag, StringComparison.OrdinalIgnoreCase)),
+        ];
         Save(item);
     }
 
