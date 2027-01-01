@@ -18,7 +18,8 @@ public sealed class DtoServiceDecorator(
     IHttpContextAccessor http,
     ILibraryManager libraryManager,
     IUserDataManager userDataManager,
-    ItemIdLookup idLookup
+    ItemIdLookup idLookup,
+    FirstVersionChapters chapters
 ) : IDtoService
 {
     private readonly Lazy<GelatoManager> _manager = manager;
@@ -49,6 +50,11 @@ public sealed class DtoServiceDecorator(
         if (counted is not null)
         {
             CountSources([dto], [item], user);
+        }
+
+        if (options.ContainsField(ItemFields.Chapters))
+        {
+            chapters.Fill([(dto, item)], user);
         }
 
         Patch(dto, item, _http.ReadRequest(ctx => ctx.IsApiListing(), false), user, CollectionFolders());
@@ -297,6 +303,14 @@ public sealed class DtoServiceDecorator(
         if (counted is not null)
         {
             CountSources(list, byId, user);
+        }
+
+        if (options.ContainsField(ItemFields.Chapters))
+        {
+            chapters.Fill(
+                [.. list.Where(d => byId.ContainsKey(d.Id)).Select(d => (d, byId[d.Id]))],
+                user
+            );
         }
 
         return list;

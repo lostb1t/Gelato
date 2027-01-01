@@ -126,10 +126,8 @@ internal sealed class VersionList(
         {
             linkedVersions = _libraryManager.GetLinkedAlternateVersions(primary).ToList();
         }
-        var streamRows = linkedVersions
-            .Where(v => v.IsStreamRow())
-            .OrderBy(v => VersionOrder.IsShortClip(v, primary))
-            .ThenBy(v => v.GelatoData<int?>("index") ?? int.MaxValue)
+        var streamRows = VersionOrder
+            .Listed(linkedVersions.Where(v => v.IsStreamRow()), primary)
             .ToList();
         var streamRowIds = GetStreamRowIds(streamRows);
 
@@ -160,10 +158,7 @@ internal sealed class VersionList(
                 .ToList();
 
         var versions = streamRows
-            .Where(x =>
-                userId == Guid.Empty
-                || (x.GelatoData<List<Guid>>("userIds")?.Contains(userId) ?? false)
-            )
+            .Where(x => VersionOrder.IsFor(x, userId))
             .Select(row =>
             {
                 var source = GetVersionInfo(row, MediaSourceType.Grouping, user, titleSubtitles);
