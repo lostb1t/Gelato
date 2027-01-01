@@ -16,9 +16,9 @@ public class InsertActionFilter(
     GelatoManager manager,
     IUserManager userManager,
     ILibraryManager libraryManager,
-    PendingSearchTitles pendingTitles,
     ParentalRatings parental,
     SearchActionFilter search,
+    SeriesLookupsAhead seriesLookups,
     ILogger<InsertActionFilter> log
 ) : IAsyncActionFilter, IOrderedFilter
 {
@@ -262,19 +262,14 @@ public class InsertActionFilter(
                     false,
                     ct,
                     copy,
-                    savePeople: true
+                    savePeople: true,
+                    pending: pending
                 );
             }
         );
 
         if (baseItem is not null && created)
-        {
             log.LogInformation("inserted new media: {Name}", baseItem.Name);
-
-            // Opened, not played: may stay out of the library's listings for now.
-            if (pending)
-                pendingTitles.Add(baseItem);
-        }
 
         return baseItem;
     }
@@ -396,6 +391,12 @@ public class InsertActionFilter(
         // they are asked for now, next to the meta, instead of after it.
         if (streamSyncFollows)
             manager.StartStreamSyncAhead(stremioMeta, userId);
+
+        // A series is refreshed before it is answered: TMDB and OMDb are asked next to the meta too.
+        using var lookups =
+            isSeries && manager.IntoBaseItem(stremioMeta) is Series result
+                ? seriesLookups.Start(result, root)
+                : null;
 
         // Fetch full metadata
         var cfg = GelatoPlugin.Instance!.GetConfig(userId);

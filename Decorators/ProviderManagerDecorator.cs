@@ -1,4 +1,5 @@
 using Gelato.Filters;
+using Gelato.Services;
 using Jellyfin.Data.Events;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
@@ -15,6 +16,7 @@ public sealed class ProviderManagerDecorator(
     IProviderManager inner,
     IApplicationPaths appPaths,
     ItemEditLocks editLocks,
+    SeriesLookupsAhead seriesLookups,
     ILogger<ProviderManagerDecorator> log
 ) : IProviderManager
 {
@@ -292,7 +294,7 @@ public sealed class ProviderManagerDecorator(
         inner.GetImageProviders(item, refreshOptions);
 
     public IEnumerable<IMetadataProvider<T>> GetMetadataProviders<T>(BaseItem item, LibraryOptions libraryOptions)
-        where T : BaseItem => inner.GetMetadataProviders<T>(item, libraryOptions);
+        where T : BaseItem => seriesLookups.HandOver(inner.GetMetadataProviders<T>(item, libraryOptions));
 
     public IEnumerable<IMetadataProvider<T>> GetMetadataProviders<T>(BaseItem item, LibraryOptions libraryOptions, bool includeDisabled)
         where T : BaseItem => inner.GetMetadataProviders<T>(item, libraryOptions, includeDisabled);
