@@ -19,6 +19,7 @@ public class InsertActionFilter(
     PendingSearchTitles pendingTitles,
     ParentalRatings parental,
     SearchActionFilter search,
+    SeriesLookupsAhead seriesLookups,
     ILogger<InsertActionFilter> log
 ) : IAsyncActionFilter, IOrderedFilter
 {
@@ -396,6 +397,12 @@ public class InsertActionFilter(
         // they are asked for now, next to the meta, instead of after it.
         if (streamSyncFollows)
             manager.StartStreamSyncAhead(stremioMeta, userId);
+
+        // A series is refreshed before it is answered: TMDB and OMDb are asked next to the meta too.
+        using var lookups =
+            isSeries && manager.IntoBaseItem(stremioMeta) is Series result
+                ? seriesLookups.Start(result, root)
+                : null;
 
         // Fetch full metadata
         var cfg = GelatoPlugin.Instance!.GetConfig(userId);
