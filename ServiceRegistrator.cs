@@ -60,6 +60,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<ItemEditFilter>();
         services.AddSingleton<SyncPlaySources>();
         services.AddSingleton<ItemIdLookup>();
+        services.AddSingleton<FirstVersionChapters>();
         services.AddSingleton<SeriesLookupsAhead>();
         services.AddSingleton<GelatoManager>();
         services.AddSingleton<ItemWriteCounter>();

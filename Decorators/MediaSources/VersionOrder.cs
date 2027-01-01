@@ -23,6 +23,26 @@ internal sealed class VersionOrder(
 {
     private readonly ILibraryManager _libraryManager = libraryManager;
 
+    /// <summary>The stream rows in the addon's order, short clips last.</summary>
+    internal static IEnumerable<Video> Listed(IEnumerable<Video> rows, Video? primary) =>
+        rows.OrderBy(v => IsShortClip(v, primary))
+            .ThenBy(v => v.GelatoData<int?>("index") ?? int.MaxValue);
+
+    /// <summary>Whether the user's addon listed the stream; any row without a user.</summary>
+    internal static bool IsFor(Video row, Guid userId) =>
+        userId == Guid.Empty
+        || (row.GelatoData<List<Guid>>("userIds")?.Contains(userId) ?? false);
+
+    /// <summary>
+    /// The row a title's version list starts with for the user, when they are not part way through
+    /// the title (<see cref="MoveResumedVersionFirst"/>) and all its versions are stream rows.
+    /// </summary>
+    internal Video? First(IEnumerable<Video> rows, Video primary, Guid userId)
+    {
+        var versions = Listed(rows.Where(r => IsFor(r, userId)), primary).ToList();
+        return versions.Count == 0 ? null : versions[BingeGroupIndex(versions, primary, userId)];
+    }
+
     /// <summary>
     /// Puts the stream the user is part way through first, so clients preselect it. The resume
     /// point itself is shared: StreamUserDataSync copies it to the movie.
@@ -147,20 +167,27 @@ internal sealed class VersionOrder(
         Guid userId
     )
     {
-        if (
-            versions.Count < 2
-            || !cache.TryGet(GelatoCache.BingeGroups, BingeKey(userId, primary.Id), out string? follows)
-            || follows is null
-        )
-            return;
-
-        var at = versions.FindIndex(v => v.Row.GelatoData<string>("bingeGroup") == follows);
-        if (at < 1 || IsShortClip(versions[at].Row, primary))
+        var at = BingeGroupIndex(versions.ConvertAll(v => v.Row), primary, userId);
+        if (at == 0)
             return;
 
         var version = versions[at];
         versions.RemoveAt(at);
         versions.Insert(0, version);
+    }
+
+    // The stream that goes first: 0 when none moves.
+    private int BingeGroupIndex(List<Video> rows, Video primary, Guid userId)
+    {
+        if (
+            rows.Count < 2
+            || !cache.TryGet(GelatoCache.BingeGroups, BingeKey(userId, primary.Id), out string? follows)
+            || follows is null
+        )
+            return 0;
+
+        var at = rows.FindIndex(r => r.GelatoData<string>("bingeGroup") == follows);
+        return at < 1 || IsShortClip(rows[at], primary) ? 0 : at;
     }
 
     private static readonly TimeSpan ShortClip = TimeSpan.FromSeconds(60);
