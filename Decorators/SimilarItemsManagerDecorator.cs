@@ -117,7 +117,7 @@ public sealed class SimilarItemsManagerDecorator(
             )
             .ConfigureAwait(false);
 
-        var hidden = HiddenIds();
+        var hidden = HiddenIds(user);
         var result = new List<SimilarItemsRecommendation>(categories.Count);
         foreach (var category in categories)
         {
@@ -143,16 +143,18 @@ public sealed class SimilarItemsManagerDecorator(
     }
 
     /// <summary>
-    /// What the library's listings hide: titles opened from search and never played, and with the
-    /// unreleased filter on, the unreleased ones.
+    /// What the library's listings hide: titles private to other users, titles opened from search
+    /// and never played, and with the unreleased filter on, the unreleased ones.
     /// </summary>
-    private HashSet<Guid> HiddenIds()
+    private HashSet<Guid> HiddenIds(User? user)
     {
         var hidden = new HashSet<Guid>();
         if (itemRepository is not GelatoItemRepository repository)
             return hidden;
 
         hidden.UnionWith(repository.GetPendingIds());
+        if (user is not null)
+            hidden.UnionWith(repository.GetPrivateIdsForUser(user.Id));
         if (GelatoPlugin.Instance?.Configuration is { FilterUnreleased: true } cfg)
             hidden.UnionWith(repository.GetUnreleasedIds(cfg.FilterUnreleasedBufferDays));
         return hidden;

@@ -106,6 +106,8 @@ export default function (view) {
   const chkRecommendedRemoteTitles = page.querySelector('#chkRecommendedRemoteTitles');
   const selAddSearchTitles = page.querySelector('#selAddSearchTitles');
   const chkSearchFilesFirst = page.querySelector('#chkSearchFilesFirst');
+  const chkPrivateSearchTitles = page.querySelector('#chkPrivateSearchTitles');
+  const txtAddonTimeoutSeconds = page.querySelector('#txtAddonTimeoutSeconds');
   const chkPreProbe = page.querySelector('#chkPreProbe');
   const chkRefreshVersionsAfterProbe = page.querySelector('#chkRefreshVersionsAfterProbe');
   const chkFillPreviews = page.querySelector('#chkFillPreviews');
@@ -305,6 +307,8 @@ export default function (view) {
     chkSearchFilesFirst.disabled = off;
     page.querySelector('#searchFilesFirstSetting').classList.toggle('gelatoNested-off', off);
     page.querySelector('#addSearchTitlesSetting').classList.toggle('gelatoNested-off', off);
+    chkPrivateSearchTitles.disabled = off;
+    page.querySelector('#privateSearchTitlesSetting').classList.toggle('gelatoNested-off', off);
   }
 
   function showUserPersonRemoteTitles() {
@@ -1076,6 +1080,8 @@ export default function (view) {
       chkRecommendedRemoteTitles.checked = cfg.RecommendedRemoteTitles ?? true;
       selAddSearchTitles.value = cfg.AddSearchTitles ?? 'RightAway';
       chkSearchFilesFirst.checked = cfg.SearchFilesFirst ?? false;
+      chkPrivateSearchTitles.checked = cfg.PrivateSearchTitles ?? false;
+      if (txtAddonTimeoutSeconds) txtAddonTimeoutSeconds.value = cfg.AddonTimeoutSeconds || 30;
       showPersonRemoteTitles();
       if (chkPreProbe) chkPreProbe.checked = cfg.PreProbe ?? true;
       chkRefreshVersionsAfterProbe.checked = cfg.RefreshVersionsAfterProbe ?? true;
@@ -1131,6 +1137,11 @@ export default function (view) {
       cfg.RecommendedRemoteTitles = chkRecommendedRemoteTitles.checked;
       cfg.AddSearchTitles = selAddSearchTitles.value;
       cfg.SearchFilesFirst = chkSearchFilesFirst.checked;
+      cfg.PrivateSearchTitles = chkPrivateSearchTitles.checked;
+      {
+        const t = parseInt(txtAddonTimeoutSeconds.value, 10);
+        cfg.AddonTimeoutSeconds = Number.isFinite(t) ? Math.min(600, Math.max(5, t)) : 30;
+      }
       cfg.PreProbe = chkPreProbe.checked;
       cfg.RefreshVersionsAfterProbe = chkRefreshVersionsAfterProbe.checked;
       cfg.FillPreviews = chkFillPreviews.checked;

@@ -30,6 +30,7 @@ public sealed class HiddenListingFilter(IItemRepository itemRepository) : IAsync
             return;
 
         DropPending(ctx, executed);
+        DropPrivate(ctx, executed);
         DropUnreleased(ctx, executed);
         DropThinCollections(ctx, executed);
     }
@@ -66,6 +67,21 @@ public sealed class HiddenListingFilter(IItemRepository itemRepository) : IAsync
             return;
 
         Drop(result, i => hidden.Contains(i.Id));
+    }
+
+    private void DropPrivate(ActionExecutingContext ctx, ActionExecutedContext executed)
+    {
+        if (
+            !ctx.HttpContext.IsApiListing()
+            || ctx.HttpContext.HasExplicitItemIds()
+            || itemRepository is not GelatoItemRepository repository
+            || executed.Result is not ObjectResult result
+        )
+            return;
+
+        var hidden = repository.GetPrivateIdsForRequest();
+        if (hidden.Count > 0)
+            Drop(result, i => hidden.Contains(i.Id));
     }
 
     private void DropUnreleased(ActionExecutingContext ctx, ActionExecutedContext executed)

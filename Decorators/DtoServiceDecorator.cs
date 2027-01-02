@@ -337,8 +337,14 @@ public sealed class DtoServiceDecorator(
     )
     {
         // Gelato's own mark for a title opened from search (PendingTagFilter keeps it in the item).
-        if (dto.Tags is { Length: > 0 } tags && tags.Contains(PendingSearchTitles.Tag))
-            dto.Tags = [.. tags.Where(t => t != PendingSearchTitles.Tag)];
+        if (
+            dto.Tags is { Length: > 0 } tags
+            && tags.Any(t => t == PendingSearchTitles.Tag || PrivateSearchTitles.IsMark(t))
+        )
+            dto.Tags =
+            [
+                .. tags.Where(t => t != PendingSearchTitles.Tag && !PrivateSearchTitles.IsMark(t)),
+            ];
 
         if (
             item is not null

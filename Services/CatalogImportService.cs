@@ -23,6 +23,7 @@ public class CatalogImportService(
     ILibraryManager libraryManager,
     IFileSystem fileSystem,
     PendingSearchTitles pendingTitles,
+    PrivateSearchTitles privateTitles,
     Timings timings
 )
 {
@@ -257,6 +258,7 @@ public class CatalogImportService(
                                     {
                                         importedIds[meta.Id] = item.Id;
                                         pendingTitles.Release(item);
+                                        privateTitles.Release(item);
                                         Interlocked.Increment(
                                             ref isNew ? ref created : ref existing
                                         );

@@ -1,3 +1,4 @@
+using Gelato.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Persistence;
 using Microsoft.Extensions.Logging;
@@ -99,9 +100,16 @@ public sealed class ItemPersistenceServiceDecorator : IItemPersistenceService
 
     public void SaveItems(IReadOnlyList<BaseItem> items, CancellationToken cancellationToken)
     {
+        // Only the scoped refresh item needs a gate. An explicit mark write already holds it.
+        // Acquire before reading any saved marks and keep it through the batch commit.
+        using var held = items.FirstOrDefault(MetadataRefreshMarks.AppliesTo) is { } refreshing
+            ? SearchTitleMarks.Enter(refreshing.Id)
+            : null;
         _writes.Bump();
         try
         {
+            foreach (var item in items)
+                MetadataRefreshMarks.Restore(item);
             _inner.SaveItems(items, cancellationToken);
         }
         finally
