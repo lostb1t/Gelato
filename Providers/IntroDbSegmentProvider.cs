@@ -76,8 +76,10 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
             MediaSegmentType.Recap
         ),
         (
+            // "End Credits Map" and "End Credits (the song)" too. Not one that starts with a scene
+            // ("Epilogue and End Credits"): a skip would cut it off.
             ChapterTitle(
-                @"(end |closing )?credits|outro|ending( credits)?|ed ?\d*|end titles|g[ée]n[ée]rique de fin|abspann|titoli di coda|cr[ée]ditos( finales)?"
+                @"(end |closing )?credits|end credits\b(?!.*\bscene).*|outro|ending( credits)?|ed ?\d*|(end|closing) titles|g[ée]n[ée]rique de fin|abspann|titoli di coda|cr[ée]ditos( finales| finais)?"
             ),
             MediaSegmentType.Outro
         ),
@@ -417,7 +419,7 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
     private static bool UsesChapters(Video video) => SegmentLookups.UsesChapters(video);
 
     private static Regex ChapterTitle(string pattern) =>
-        new($"^(?:{pattern})$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new($@"^(?:{pattern})\.?$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
     /// Adds a segment for each named chapter of the row, from its start to the next chapter's (the
