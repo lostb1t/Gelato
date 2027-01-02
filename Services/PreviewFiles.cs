@@ -46,6 +46,19 @@ public sealed class PreviewFiles(
     public string FolderOf(Video row) =>
         Path.Combine(FolderOf(row.PrimaryVersionId ?? row.Id), KeyOf(row));
 
+    /// <summary>Whether any stream of the movie or episode has previews.</summary>
+    public bool HasAny(Guid title) => Directory.Exists(FolderOf(title));
+
+    /// <summary>A stream's preview, when it was made.</summary>
+    public string? PictureOf(Video row, int index)
+    {
+        var file = PathOf(FolderOf(row), index);
+        return File.Exists(file) ? file : null;
+    }
+
+    internal static string PathOf(string folder, int index) =>
+        Path.Combine(folder, index.ToString(CultureInfo.InvariantCulture) + ".jpg");
+
     /// <summary>
     /// Deletes the previews of files none of the title's streams plays any more.
     /// </summary>

@@ -24,6 +24,7 @@ public sealed class FirstVersionChapters(
     IUserDataManager userDataManager,
     IHttpContextAccessor http,
     ChapterNames names,
+    ChapterPictures pictures,
     Lazy<IMediaSourceManager> mediaSources
 )
 {
@@ -36,7 +37,11 @@ public sealed class FirstVersionChapters(
     public void Fill(IReadOnlyList<(BaseItemDto Dto, BaseItem Item)> titles, User? user)
     {
         var filled = FillTitles(titles, user);
-        var rows = titles.Where(t => t.Item is Video { PrimaryVersionId: not null } row && row.IsStreamRow());
+        var rows = titles
+            .Where(t => t.Item is Video { PrimaryVersionId: not null } row && row.IsStreamRow())
+            .ToList();
+        foreach (var (dto, row) in rows.Where(t => t.Dto.Chapters is { Count: > 0 }))
+            pictures.Tag(((Video)row).PrimaryVersionId!.Value, row.Id, dto.Chapters);
         names.Borrow(
             [
                 .. filled
@@ -102,6 +107,7 @@ public sealed class FirstVersionChapters(
                 if (chapters.TryGetValue(id, out var found))
                 {
                     dto.Chapters = [.. found];
+                    pictures.Tag(video.Id, id, found);
                     break;
                 }
             }

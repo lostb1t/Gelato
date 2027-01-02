@@ -9,6 +9,7 @@ using Jellyfin.Database.Implementations.Entities;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
@@ -37,12 +38,13 @@ public sealed class InstantTrickplay(
     Lazy<ISessionManager> sessions,
     Lazy<IMediaSourceManager> sources,
     IHttpContextAccessor request,
+    IChapterRepository chapters,
     ILogger<InstantTrickplay> log
 ) : IHostedService
 {
     public const int Width = 320;
     private const int Height = 180;
-    private const int IntervalMs = 10_000;
+    public const int IntervalMs = 10_000;
 
     /// <summary>The HttpClient previews are fetched with.</summary>
     public const string ClientName = "GelatoPreviews";
@@ -59,7 +61,10 @@ public sealed class InstantTrickplay(
     /// <summary>A preview is no longer waited for once this many were asked for after it.</summary>
     private const int Passed = 2;
 
-    /// <summary>How many previews, spread over the film, are made once it has played a while.</summary>
+    /// <summary>
+    /// How many previews, spread over the film, are made once it has played a while: those of its
+    /// chapters where there are some (<see cref="ChapterPictures"/>).
+    /// </summary>
     private const int Ahead = 30;
 
     /// <summary>
@@ -591,6 +596,7 @@ public sealed class InstantTrickplay(
                 this,
                 LinkOf(row)!,
                 () => SmallerVersions(row),
+                () => chapters.GetChapters(row.Id),
                 folder,
                 PreviewFiles.FileOf(row),
                 row.GelatoData<long?>("videoSize") ?? 0,
@@ -660,6 +666,7 @@ public sealed class InstantTrickplay(
         InstantTrickplay owner,
         Uri link,
         Func<List<Uri>> smaller,
+        Func<IReadOnlyList<ChapterInfo>> chapters,
         string folder,
         string? file,
         long said,
@@ -806,7 +813,7 @@ public sealed class InstantTrickplay(
         }
 
         public string FileOf(int index) =>
-            Path.Combine(folder, index.ToString(CultureInfo.InvariantCulture) + ".jpg");
+            PreviewFiles.PathOf(folder, index);
 
         public string? Near(int index, int within)
         {
@@ -923,23 +930,58 @@ public sealed class InstantTrickplay(
         /// </summary>
         public void Plays(int place, int count)
         {
+            bool spread;
             lock (_lock)
             {
                 _started ??= place;
                 if (Math.Abs(place - _started.Value) < Settled)
                     return;
-                // Coarse first, then the gaps halved, so any moment soon has one close by.
-                while (_filled > 1)
+                spread = _filled > 1;
+            }
+            if (spread)
+            {
+                var (even, others) = Spread(count);
+                lock (_lock)
                 {
-                    _filled /= 2;
-                    for (var i = 0; i <= Ahead; i += _filled)
-                        AddAhead((int)((long)i * (count - 1) / Ahead), count, false);
+                    // Coarse first, then the gaps halved, so any moment soon has one close by.
+                    while (_filled > 1)
+                    {
+                        _filled /= 2;
+                        for (var i = 0; i <= Ahead; i += _filled)
+                            AddAhead(even[i], count, false);
+                    }
+                    foreach (var index in others)
+                        AddAhead(index, count, false);
                 }
             }
             Pump();
             FindLighter();
             if (GelatoPlugin.Instance!.Configuration.FillPreviews)
                 Fill(place, count);
+        }
+
+        /// <summary>
+        /// The moments spread over the film, each moved to the chapter next to it, and the chapters
+        /// that are left: half the films then get a picture for each for one more request at most.
+        /// </summary>
+        private (int[] Even, IEnumerable<int> Others) Spread(int count)
+        {
+            var left = chapters()
+                .Select(c => Math.Min(ChapterPictures.IndexOf(c.StartPositionTicks), count - 1))
+                .ToHashSet();
+            var even = new int[Ahead + 1];
+            for (var i = 0; i <= Ahead; i++)
+            {
+                even[i] = (int)((long)i * (count - 1) / Ahead);
+                var at = even[i];
+                var near = left.Count == 0 ? -1 : left.MinBy(c => Math.Abs(c - at));
+                if (near >= 0 && Math.Abs(near - at) <= (count - 1) / Ahead / 2)
+                {
+                    even[i] = near;
+                    left.Remove(near);
+                }
+            }
+            return (even, left.Order().Take(AtMost - even.Length));
         }
 
         /// <summary>
