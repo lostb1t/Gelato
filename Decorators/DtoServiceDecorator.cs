@@ -391,9 +391,37 @@ public sealed class DtoServiceDecorator(
             dto.Path = "/stub";
         }
 
+        NameDownloadFile(dto);
+
         foreach (var source in dto.MediaSources ?? [])
         {
             source.Stub();
         }
+    }
+
+    /// <summary>
+    /// Ends the path of a title that downloads in a file extension. Clients name the file they save
+    /// after it, and Jellyfin's iOS app takes all of a path without a dot for the extension:
+    /// "Name.gelato://stub/tt1" is in a folder that does not exist, so its download failed before
+    /// it asked the server for anything.
+    /// </summary>
+    private static void NameDownloadFile(BaseItemDto dto)
+    {
+        if (
+            dto.Path is null
+            || dto.CanDownload != true
+            || dto.Type is not (BaseItemKind.Movie or BaseItemKind.Episode)
+        )
+        {
+            return;
+        }
+
+        // Listings carry no sources, and a stream not probed yet has no container.
+        var containers = (dto.MediaSources?.FirstOrDefault()?.Container ?? dto.Container ?? "").Split(
+            ',',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
+        );
+        var extension = containers.Contains("mp4") ? "mp4" : containers.FirstOrDefault() ?? "mkv";
+        dto.Path = $"{dto.Path}.{extension}";
     }
 }
