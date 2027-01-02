@@ -26,13 +26,37 @@ public sealed class PendingSearchTitles(
     Lazy<ILibraryManager> libraryManager,
     IUserManager userManager,
     IUserDataManager userDataManager,
-    ItemIdLookup lookup
+    ItemIdLookup lookup,
+    ItemWriteCounter writes
 )
 {
     public const string Tag = "gelato-search-pending";
 
     /// <summary>The ids of the marked titles, read by index.</summary>
     public Guid[] Ids() => lookup.WithTag(Tag);
+
+    private sealed record Marked(long Version, HashSet<Guid> Ids);
+
+    private volatile Marked? _marked;
+
+    /// <summary>
+    /// Whether the database has the mark on the title, kept until the next item write. Playback
+    /// reports and watched flags ask for every title they are about, and hardly any has the mark.
+    /// Not the item in memory: a metadata refresh that runs can have taken its tags.
+    /// </summary>
+    private bool IsMarked(Guid id)
+    {
+        var version = writes.Version;
+        var kept = _marked;
+        if (kept is null || kept.Version != version)
+        {
+            kept = new Marked(version, [.. Ids()]);
+            if (writes.IsCounting)
+                _marked = kept;
+        }
+
+        return kept.Ids.Contains(id);
+    }
 
     public static bool IsPending(BaseItem item) =>
         item.Tags?.Contains(Tag, StringComparer.OrdinalIgnoreCase) ?? false;
@@ -66,7 +90,7 @@ public sealed class PendingSearchTitles(
     /// <returns>Whether the title was released.</returns>
     public bool ReleaseWithStreams(Guid id)
     {
-        if (Mode != AddSearchTitlesMode.WithStreams)
+        if (Mode != AddSearchTitlesMode.WithStreams || !IsMarked(id))
             return false;
 
         return SearchTitleMarks.Change(id, libraryManager.Value, persistence,
@@ -99,7 +123,7 @@ public sealed class PendingSearchTitles(
 
     public void Release(Guid id)
     {
-        if (id == Guid.Empty)
+        if (id == Guid.Empty || !IsMarked(id))
             return;
 
         SearchTitleMarks.Change(id, libraryManager.Value, persistence,

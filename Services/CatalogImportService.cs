@@ -173,6 +173,8 @@ public class CatalogImportService(
 
         var timing = timings.Start(TimedOperation.CatalogImport, waited: false);
         var outcome = "failed";
+        // The titles the catalog listed so far, which are everyone's (ReleaseListed).
+        var listed = new ConcurrentDictionary<Guid, byte>();
         logger.LogInformation(
             "Starting import for catalog {Name} ({Id}) - Limit: {Limit}",
             catalogCfg.Name,
@@ -257,8 +259,13 @@ public class CatalogImportService(
                                     if (item != null)
                                     {
                                         importedIds[meta.Id] = item.Id;
-                                        pendingTitles.Release(item);
-                                        privateTitles.Release(item);
+                                        listed.TryAdd(
+                                            item is Video { PrimaryVersionId: { } primary }
+                                            && primary != Guid.Empty
+                                                ? primary
+                                                : item.Id,
+                                            0
+                                        );
                                         Interlocked.Increment(
                                             ref isNew ? ref created : ref existing
                                         );
@@ -309,6 +316,7 @@ public class CatalogImportService(
                     )
                     .ConfigureAwait(false);
 
+                ReleaseListed(listed);
                 timing.Mark(TimedPhase.Import);
                 skip += page.Count;
             }
@@ -375,6 +383,9 @@ public class CatalogImportService(
             );
         }
 
+        // Also what an aborted import listed, and a title opened from search after its page was done.
+        ReleaseListed(listed);
+
         progress?.Report(100);
         logger.LogInformation(
             "Catalog {catalog} sync {Outcome} after {Ms} ms",
@@ -382,6 +393,26 @@ public class CatalogImportService(
             outcome,
             timing.ElapsedMilliseconds
         );
+    }
+
+    /// <summary>
+    /// Lists the titles of the catalog for everyone: takes the marks of a title opened from search
+    /// off those that have one. The marked titles are asked for once for all of them: reading each
+    /// title for it doubled the time of an import that finds everything in the library already.
+    /// </summary>
+    private void ReleaseListed(ConcurrentDictionary<Guid, byte> listed)
+    {
+        try
+        {
+            foreach (var id in pendingTitles.Ids().Where(listed.ContainsKey))
+                pendingTitles.Release(id);
+            foreach (var id in privateTitles.Ids().Where(listed.ContainsKey))
+                privateTitles.Release(libraryManager.GetItemById(id));
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not list the catalog's titles that were opened from search for everyone");
+        }
     }
 
     /// <summary>
