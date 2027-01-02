@@ -228,10 +228,16 @@ public sealed class ProviderManagerDecorator(
     public async Task<ItemUpdateType> RefreshSingleItem(BaseItem item, MetadataRefreshOptions options, CancellationToken cancellationToken)
     {
         if (!item.HasStremioId())
-            return await inner.RefreshSingleItem(item, options, cancellationToken).ConfigureAwait(false);
+            return await RefreshWithMarks(item, options, cancellationToken).ConfigureAwait(false);
 
         using (await editLocks.EnterAsync(item.Id, cancellationToken).ConfigureAwait(false))
-            return await inner.RefreshSingleItem(SavedSince(item), options, cancellationToken).ConfigureAwait(false);
+            return await RefreshWithMarks(SavedSince(item), options, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ItemUpdateType> RefreshWithMarks(BaseItem item, MetadataRefreshOptions options, CancellationToken cancellationToken)
+    {
+        using var scope = MetadataRefreshMarks.Enter(item.Id);
+        return await inner.RefreshSingleItem(item, options, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

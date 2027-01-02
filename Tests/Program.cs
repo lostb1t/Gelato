@@ -7,9 +7,9 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Persistence;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Entities;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -53,25 +53,51 @@ catch (InvalidOperationException) { }
 if (!PrivateSearchTitles.IsPrivate(scanTitle) || !PendingSearchTitles.IsPending(scanTitle)) throw new Exception("Failed collection creation must preserve tags");
 Console.WriteLine("PASS: failed creation preserves tags");
 
-// A refresh action that re-saves the item from providers (which carry no Gelato marks) must not
-// publish a private title: the filter restores the marks it captured before the action ran.
+// Exercise the actual BaseItem refresh dispatch, including the first write after an await.
 {
-    var refreshTitle = new Movie { Id = Guid.NewGuid(), Tags = [PrivateSearchTitles.Tag, PrivateSearchTitles.OwnerTag(Guid.NewGuid())] };
-    var refreshLibrary = Stub<ILibraryManager>.Create((method, args) =>
-        method.Name == "GetItemById" && (Guid)args![0]! == refreshTitle.Id ? refreshTitle : null);
-    var refreshPersistence = Stub<IItemPersistenceService>.Create((_, _) => null);
-    var refreshFilter = new PendingTagFilter(refreshLibrary, refreshPersistence);
-    var refreshDescriptor = new ControllerActionDescriptor { ActionName = "RefreshItem" };
-    var refreshCtx = new ActionExecutingContext(
-        new ActionContext(new DefaultHttpContext(), new Microsoft.AspNetCore.Routing.RouteData(), refreshDescriptor, new Microsoft.AspNetCore.Mvc.ModelBinding.ModelStateDictionary()),
-        new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(),
-        new Dictionary<string, object?> { ["itemId"] = refreshTitle.Id },
-        refreshDescriptor);
-    refreshCtx.RouteData.Values["itemId"] = refreshTitle.Id;
-    // Simulate the provider refresh wiping tags, as Jellyfin's refresh does.
-    await refreshFilter.OnActionExecutionAsync(refreshCtx, () => { refreshTitle.Tags = []; return Task.FromResult(new ActionExecutedContext(refreshCtx, new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(), null)); });
-    if (!PrivateSearchTitles.IsPrivate(refreshTitle)) throw new Exception("RefreshItem must restore Gelato's private marks");
-    Console.WriteLine("PASS: refresh restores private marks");
+    var owner = PrivateSearchTitles.OwnerTag(Guid.NewGuid());
+    var refreshTitle = new Movie { Id = Guid.NewGuid(), Name = "private", Tags = [PrivateSearchTitles.Tag, owner, PendingSearchTitles.Tag, "old"] };
+    var stored = refreshTitle.Tags.ToArray();
+    var refreshPersistence = new ItemPersistenceServiceDecorator(Stub<IItemPersistenceService>.Create((method, args) => {
+        if (method.Name == "SaveItems") stored = ((IReadOnlyList<BaseItem>)args![0]!)[0].Tags.ToArray();
+        return null;
+    }), new ItemWriteCounter(), new Lazy<Gelato.GelatoManager>(() => throw new Exception("Unexpected manager")), NullLogger<ItemPersistenceServiceDecorator>.Instance);
+    var refreshLibrary = Stub<ILibraryManager>.Create((method, args) => {
+        if (method.Name == "RetrieveItem") return new Movie { Id = refreshTitle.Id, Tags = stored.ToArray() };
+        if (method.Name == "GetItemById") return refreshTitle;
+        if (method.Name == "GetItemList") return new List<BaseItem>();
+        if (method.Name == "GetLocalAlternateVersionIds") return Array.Empty<Guid>();
+        if (method.Name == "UpdateItemAsync") { refreshPersistence.SaveItems([(BaseItem)args![0]!], CancellationToken.None); return Task.CompletedTask; }
+        return null;
+    });
+    BaseItem.LibraryManager = refreshLibrary;
+    var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    async Task<ItemUpdateType> Refresh(BaseItem item) {
+        await gate.Task;
+        item.Tags = ["provider"];
+        await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataDownload, CancellationToken.None);
+        return ItemUpdateType.MetadataDownload;
+    }
+    BaseItem.ProviderManager = new ProviderManagerDecorator(Stub<IProviderManager>.Create((method, args) =>
+        method.Name == "RefreshSingleItem" ? Refresh((BaseItem)args![0]!) : null), null!, new ItemEditLocks(), NullLogger<ProviderManagerDecorator>.Instance);
+    var options = new MetadataRefreshOptions((IDirectoryService)null!) { ReplaceAllMetadata = true };
+    var running = refreshTitle.RefreshMetadata(options, CancellationToken.None);
+    if (running.IsCompleted) throw new Exception("Expected asynchronous refresh");
+    gate.SetResult();
+    await running;
+    if (!stored.ToHashSet().SetEquals([PrivateSearchTitles.Tag, owner, PendingSearchTitles.Tag, "provider"])) throw new Exception("Refresh lost internal tags at save");
+    Console.WriteLine("PASS: async refresh preserves internal marks on first write");
+
+    // An explicit release while another refresh is awaiting providers must not be resurrected.
+    gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    running = refreshTitle.RefreshMetadata(options, CancellationToken.None);
+    new PrivateSearchTitles(refreshPersistence, new(() => refreshLibrary), null!).Release(refreshTitle);
+    new PendingSearchTitles(refreshPersistence, new(() => refreshLibrary), null!, null!, null!).Release(refreshTitle);
+    if (!stored.SequenceEqual(["provider"])) throw new Exception("Explicit release failed");
+    gate.SetResult();
+    await running;
+    if (!stored.SequenceEqual(["provider"])) throw new Exception("Refresh resurrected released marks");
+    Console.WriteLine("PASS: explicit release during async refresh remains effective");
 }
 
 // Deleted users can leave their owner tags behind. Release only titles with no live owner.

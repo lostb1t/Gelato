@@ -102,6 +102,8 @@ public sealed class ItemPersistenceServiceDecorator : IItemPersistenceService
         _writes.Bump();
         try
         {
+            foreach (var item in items)
+                MetadataRefreshMarks.Restore(item);
             _inner.SaveItems(items, cancellationToken);
         }
         finally

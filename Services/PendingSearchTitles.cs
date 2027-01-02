@@ -18,9 +18,8 @@ namespace Gelato.Services;
 /// </summary>
 /// <remarks>
 /// Marked with <see cref="Tag"/> on the item, like <see cref="GelatoManager.TreeSyncedTag"/>, so
-/// the mark lives in the database with the item. A metadata refresh keeps it: Gelato's refreshes
-/// merge tags, and only a "replace all metadata" refresh drops it, which lists the title again
-/// and keeps it from being removed.
+/// the mark lives in the database with the item. The persistence decorator keeps it even when
+/// a "replace all metadata" refresh otherwise replaces the item's tags.
 /// </remarks>
 public sealed class PendingSearchTitles(
     IItemPersistenceService persistence,
