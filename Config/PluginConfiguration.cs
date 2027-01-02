@@ -139,6 +139,14 @@ public class PluginConfiguration : BasePluginConfiguration
     public double ManifestLifetimeHours { get; set; } = DefaultManifestLifetimeHours;
 
     public const double DefaultManifestLifetimeHours = 12;
+
+    /// <summary>
+    /// After how many minutes a manifest that could not be read, or has no search, is read again
+    /// (<see cref="Services.GelatoCache.ManifestRetry"/>). Not on the settings page either.
+    /// </summary>
+    public double ManifestRetryMinutes { get; set; } = DefaultManifestRetryMinutes;
+
+    public const double DefaultManifestRetryMinutes = 5;
     public List<CatalogConfig> Catalogs { get; set; } = [];
     public List<UserConfig> UserConfigs { get; set; } = [];
 

@@ -145,10 +145,15 @@ public sealed class GelatoCache(ItemWriteCounter writes, ILogger<GelatoCache> lo
         );
 
     /// <summary>
-    /// When a manifest read that failed is tried again. The manifest there was is used meanwhile;
-    /// without one every use tries, as before.
+    /// When a manifest read that failed is tried again, and a manifest without search is read again.
+    /// The manifest there was is used meanwhile; without one every use tries, as before.
     /// </summary>
-    public static readonly TimeSpan ManifestRetry = TimeSpan.FromMinutes(5);
+    public static TimeSpan ManifestRetry =>
+        TimeSpan.FromMinutes(
+            GelatoPlugin.Instance?.Configuration.ManifestRetryMinutes is > 0 and var minutes
+                ? minutes
+                : PluginConfiguration.DefaultManifestRetryMinutes
+        );
 
     private readonly ConcurrentDictionary<string, GelatoStremioProvider> _providers = new(
         StringComparer.OrdinalIgnoreCase
@@ -338,6 +343,10 @@ public sealed class GelatoCache(ItemWriteCounter writes, ILogger<GelatoCache> lo
         string baseUrl,
         Func<string, GelatoStremioProvider> create
     ) => _providers.GetOrAdd(baseUrl, create);
+
+    /// <summary>The addon client for <paramref name="baseUrl"/> if something has used it yet.</summary>
+    public GelatoStremioProvider? KnownProvider(string baseUrl) =>
+        _providers.GetValueOrDefault(baseUrl);
 
     // Counts the saves: a configuration built, or streams synced, while one came in may come
     // from the old one.

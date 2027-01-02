@@ -72,7 +72,9 @@ public class GelatoStremioProvider(
     /// the first use after that reads it again in the background and gets the one it has. After a
     /// configuration save, or with <paramref name="force"/>, the read is waited for. A read that
     /// fails keeps the manifest there was and is tried again after
-    /// <see cref="Services.GelatoCache.ManifestRetry"/>.
+    /// <see cref="Services.GelatoCache.ManifestRetry"/>, and so is one without a search catalog for
+    /// movies or for series: AIOStreams leaves out an addon that does not answer in time, and
+    /// says nothing about it.
     /// </summary>
     public async Task<StremioManifest?> GetManifestAsync(bool force = false)
     {
@@ -147,7 +149,11 @@ public class GelatoStremioProvider(
             _movieSearchCatalog = movie;
             _seriesSearchCatalog = series;
             _manifest = m;
-            _manifestDue = DateTime.UtcNow + Services.GelatoCache.ManifestLifetime;
+            var lifetime = Services.GelatoCache.ManifestLifetime;
+            var retry = Services.GelatoCache.ManifestRetry;
+            _manifestDue =
+                DateTime.UtcNow
+                + ((movie is null || series is null) && retry < lifetime ? retry : lifetime);
             return m;
         }
         catch (Exception ex)
@@ -157,6 +163,13 @@ public class GelatoStremioProvider(
             return _manifest;
         }
     }
+
+    /// <summary>
+    /// Whether the manifest in use has a search catalog for movies and for series; null before the
+    /// first read.
+    /// </summary>
+    internal (bool Movie, bool Series)? SearchInUse =>
+        _manifest is null ? null : (_movieSearchCatalog is not null, _seriesSearchCatalog is not null);
 
     public async Task<bool> IsReady()
     {
@@ -807,17 +820,24 @@ public class GelatoStremioProvider(
         if (manifest == null)
             return [];
 
-        var catalog = mediaType switch
-        {
-            StremioMediaType.Movie => _movieSearchCatalog,
-            StremioMediaType.Series => _seriesSearchCatalog,
-            _ => null,
-        };
+        StremioCatalog? Catalog() =>
+            mediaType switch
+            {
+                StremioMediaType.Movie => _movieSearchCatalog,
+                StremioMediaType.Series => _seriesSearchCatalog,
+                _ => null,
+            };
 
+        // Nothing to search with, and the manifest is being read again: this search waits for it
+        // rather than finding nothing once more.
+        if (Catalog() is null && _manifestReading is { IsCompleted: false } reading)
+            await reading.ConfigureAwait(false);
+
+        var catalog = Catalog();
         if (catalog == null)
         {
             log.LogError(
-                "SearchAsync: {mediaType} has no search catalog, please enable one in aiostreams.",
+                "SearchAsync: the addon has no search catalog for {mediaType}. Either none is enabled in AIOStreams, or its metadata addon did not answer; the manifest is read again in a few minutes.",
                 mediaType
             );
             return [];
