@@ -36,6 +36,22 @@ function when(iso) {
 const IMPORT = 'Starts the import of all catalogs that are turned on, in the background.';
 const IMPORTING = 'The import runs in the background. Titles show up in your library as they come in.';
 
+// What is timed, as somebody notices it.
+const TIMED = {
+  Search: 'Searching',
+  OpenMovie: 'Opening a movie from search',
+  OpenSeries: 'Opening a series from search',
+  Streams: 'Finding a title\'s streams',
+  Playback: 'Getting a stream ready to play',
+  VideoStart: 'First piece of a converted video',
+  Jump: 'Jumping in a converted video',
+  Preview: 'Loading a preview picture while scrubbing',
+  Probe: 'Checking a stream\'s video, audio and subtitles',
+  RemuxDb: 'Looking up media info on RemuxDB',
+  Subtitles: 'Asking your addon for subtitles',
+  CatalogImport: 'Importing a catalog',
+};
+
 // Where a stream lookup's time goes, and what helps.
 const LOOKUP_PARTS = {
   addon: {
@@ -277,7 +293,7 @@ function words(p, noLibrary) {
       const part = LOOKUP_PARTS[p.Detail];
       return {
         title: 'Streams take long to load',
-        see: 'A title you open usually waits ' + p.Lookups.Seconds.toLocaleString() + ' seconds for its streams, most of it ' +
+        see: 'A title you open usually waits ' + p.Lookups.Milliseconds.toLocaleString() + ' ms for its streams, most of it ' +
           part.is + ' (the last ' + p.Lookups.Count + ' since the last restart).',
         fix: part.helps,
         tab: part.tab,
@@ -358,6 +374,7 @@ export function createStatus({ page, openTab, noLibrary, copyText, askConfirm, i
   const root = page.querySelector('#tab-status');
   const found = root.querySelector('#statusProblems');
   const numbers = root.querySelector('#statusNumbers');
+  const times = root.querySelector('#statusTimes');
   const btnRefresh = root.querySelector('#btnRefreshStatus');
   const btnReport = root.querySelector('#btnStatusReport');
   // The answers of an earlier opening of the tab are dropped.
@@ -547,13 +564,9 @@ export function createStatus({ page, openTab, noLibrary, copyText, askConfirm, i
     return say(Math.round(minutes / 1440), 'day');
   }
 
-  // What is worth a line but no tile: how long streams take, and what the unreleased filter hides.
-  function lines({ Hidden: h, Lookups: l }) {
+  // What is worth a line but no tile: what the unreleased filter hides.
+  function lines({ Hidden: h }) {
     const out = [];
-    if (l) {
-      out.push(el('p', 'statusLine', 'Streams usually load in ' + l.Seconds.toLocaleString() + ' s (the last ' +
-        l.Count + ' titles opened since the last restart).'));
-    }
     if (h) {
       const some = [[h.Movies, 'movie', 'movies'], [h.Series, 'series', 'series'], [h.Episodes, 'episode', 'episodes']]
         .filter(([n]) => n).map(([n, one, many]) => n.toLocaleString() + ' ' + (n === 1 ? one : many));
@@ -569,6 +582,40 @@ export function createStatus({ page, openTab, noLibrary, copyText, askConfirm, i
       out.push(p);
     }
     return out;
+  }
+
+  // What somebody waited for first, then what ran in the background.
+  function renderTimes(all) {
+    if (!all.length) {
+      times.replaceChildren(el('p', 'statusSee', 'Nothing yet. Search for something, open a title or play one, then select Refresh.'));
+      return;
+    }
+    const table = el('table', 'statusTimes');
+    const row = (tag, cells) => {
+      const tr = el('tr');
+      cells.forEach((cell, i) => {
+        const c = el(i ? tag : 'th');
+        c.scope = tag === 'th' ? 'col' : i ? '' : 'row';
+        c.append(...[cell].flat());
+        tr.appendChild(c);
+      });
+      return tr;
+    };
+    const ms = value => value === null || value === undefined ? '–' : value.toLocaleString() + ' ms';
+    const body = el('tbody');
+    for (const t of all) {
+      const notes = [t.Count === 1 ? 'Once' : t.Count.toLocaleString() + ' times'];
+      if (!t.Waited) notes.push('in the background');
+      if (t.Failed) notes.push(t.Failed.toLocaleString() + ' failed');
+      if (t.TimedOut) notes.push(t.TimedOut.toLocaleString() + ' took too long and ' + (t.TimedOut === 1 ? 'was' : 'were') + ' given up');
+      body.appendChild(row('td', [
+        [el('div', 'statusLabel', TIMED[t.Operation] || t.Operation), el('div', 'statusHint', notes.join(' · '))],
+        ms(t.Median), ms(t.P95)]));
+    }
+    const head = el('thead');
+    head.appendChild(row('th', ['', 'Median', 'p95']));
+    table.append(head, body);
+    times.replaceChildren(table);
   }
 
   // The report is shown before it is copied: it is meant to be posted in public.
@@ -683,6 +730,8 @@ export function createStatus({ page, openTab, noLibrary, copyText, askConfirm, i
         if (!quiet || addon) show();
         if (res.Counts) renderNumbers(res);
         else numbers.replaceChildren(el('p', 'statusSee', 'The numbers couldn\'t be loaded.'));
+        if (res.Timings) renderTimes(res.Timings);
+        else times.replaceChildren(el('p', 'statusSee', 'The times couldn\'t be loaded.'));
       }),
       ask('gelato/health/addon').then(res => {
         if (mine !== run) return;

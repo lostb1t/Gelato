@@ -57,9 +57,9 @@ public sealed record HealthProblem(
 
 /// <summary>How long a page waited for a title's streams, over the last lookups.</summary>
 /// <param name="Count">The lookups it is worked out from.</param>
-/// <param name="Seconds">The median.</param>
+/// <param name="Milliseconds">The median.</param>
 /// <param name="Mostly">Where most of the time went: addon, hosts, rows, remuxdb or save.</param>
-public sealed record HealthLookups(int Count, double Seconds, string Mostly);
+public sealed record HealthLookups(int Count, int Milliseconds, string Mostly);
 
 /// <summary>Titles whose streams were looked up, and the ones that got torrents only.</summary>
 public sealed record HealthTorrents(int Titles, int Without);
@@ -84,7 +84,7 @@ public sealed class HealthService(
     GelatoManager manager,
     LibraryFolderService folders,
     GelatoItemRepository repository,
-    StreamSyncLog syncs,
+    Timings timings,
     ItemIdLookup lookup,
     IHttpClientFactory http,
     ILoggerFactory loggerFactory
@@ -115,7 +115,7 @@ public sealed class HealthService(
 
     private const int EnoughSlowLookups = 8;
 
-    private const double SlowSeconds = 5;
+    private const int SlowMilliseconds = 5000;
 
     /// <summary>The titles without a playable stream that are no coincidence.</summary>
     private const int TipTorrentTitles = 3;
@@ -745,31 +745,32 @@ public sealed class HealthService(
     /// How long opened pages usually waited for their streams since the last restart, or null while
     /// there are too few to say.
     /// </summary>
-    public HealthLookups? GetLookups()
+    private HealthLookups? GetLookups()
     {
-        var waited = syncs.Read().Where(s => s.Waited).TakeLast(LastLookups).ToList();
+        var waited = timings
+            .Read(TimedOperation.Streams)
+            .Where(s => s is { Waited: true, Result: TimedResult.Done })
+            .TakeLast(LastLookups)
+            .ToList();
         if (waited.Count < EnoughLookups)
             return null;
 
-        var phases = new (string Name, Func<StreamSync, TimeSpan> Time)[]
-        {
-            ("addon", s => s.Addon),
-            ("hosts", s => s.Hosts),
-            ("rows", s => s.Rows),
-            ("remuxdb", s => s.RemuxDb),
-            ("save", s => s.Save),
-        };
+        var mostly = waited
+            .SelectMany(s => s.Phases)
+            .GroupBy(p => p.Phase)
+            .MaxBy(g => g.Sum(p => p.Time.TotalMilliseconds))!
+            .Key;
         return new HealthLookups(
             waited.Count,
-            Math.Round(waited.Select(s => s.Total.TotalSeconds).Order().ElementAt(waited.Count / 2), 1),
-            phases.MaxBy(p => waited.Sum(s => p.Time(s).TotalSeconds)).Name
+            Timings.Milliseconds(waited.Select(s => s.Total).Order().ElementAt(waited.Count / 2)),
+            mostly.ToString().ToLowerInvariant()
         );
     }
 
     /// <summary>What the last stream lookups say about the addon's setup.</summary>
     private void CheckLookups(PluginConfiguration cfg, List<HealthProblem> problems)
     {
-        if (GetLookups() is { Count: >= EnoughSlowLookups, Seconds: >= SlowSeconds } lookups)
+        if (GetLookups() is { Count: >= EnoughSlowLookups, Milliseconds: >= SlowMilliseconds } lookups)
             problems.Add(
                 new HealthProblem("slow-streams", false, Tip: true, Detail: lookups.Mostly, Lookups: lookups)
             );
@@ -777,7 +778,13 @@ public sealed class HealthService(
         // Skipped torrents are no loss while a title has other streams.
         if (!string.IsNullOrWhiteSpace(cfg.StreamingServerUrl))
             return;
-        var titles = syncs.Read().GroupBy(s => s.Title).Select(g => g.Last()).ToList();
+        var titles = timings
+            .Read(TimedOperation.Streams)
+            .Select(s => s.Streams)
+            .OfType<StreamCounts>()
+            .GroupBy(s => s.Title)
+            .Select(g => g.Last())
+            .ToList();
         var without = titles.Count(s => s is { Streams: 0, Torrents: > 0 });
         if (without >= TipTorrentTitles && without * 4 >= titles.Count)
             problems.Add(

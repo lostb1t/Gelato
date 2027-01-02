@@ -19,6 +19,7 @@ public class InsertActionFilter(
     ParentalRatings parental,
     SearchActionFilter search,
     SeriesLookupsAhead seriesLookups,
+    Timings timings,
     ILogger<InsertActionFilter> log
 ) : IAsyncActionFilter, IOrderedFilter
 {
@@ -172,20 +173,47 @@ public class InsertActionFilter(
         // applied again behind it, by the same call that runs the refresh the insert would queue.
         var wantsPlayed =
             stremioMeta.Type == StremioMediaType.Series ? ctx.WantsPlayedState() : null;
-        var baseItem = await InsertAsync(
-            guid,
-            stremioMeta,
-            userId,
-            user,
-            copy,
-            refreshItem: wantsPlayed is null,
-            streamSyncFollows: ctx.ListsMediaSources(),
-            pending: true
+        var timing = timings.Start(
+            stremioMeta.Type == StremioMediaType.Series
+                ? TimedOperation.OpenSeries
+                : TimedOperation.OpenMovie
         );
-        if (baseItem is not null)
+        BaseItem? baseItem;
+        try
+        {
+            baseItem = await InsertAsync(
+                guid,
+                stremioMeta,
+                userId,
+                user,
+                copy,
+                refreshItem: wantsPlayed is null,
+                streamSyncFollows: ctx.ListsMediaSources(),
+                pending: true,
+                timing: timing
+            );
+        }
+        catch (Exception ex)
+        {
+            if (timing[TimedPhase.Meta] == 0)
+                timing.Mark(TimedPhase.Meta);
+            timing.Failed(ex, ctx.HttpContext.RequestAborted);
+            throw;
+        }
+        if (baseItem is null)
+            timing.Failed();
+        else
             Redirect(baseItem.Id);
 
-        await next();
+        // What a playback started from the result waits for next is timed as its own.
+        if (ctx.HttpContext.IsPlaybackInfoAction())
+            timing.Done();
+        var answered = await next();
+        timing.Mark(TimedPhase.Page);
+        if (answered.Exception is { } failure)
+            timing.Failed(failure, ctx.HttpContext.RequestAborted);
+        else
+            timing.Done();
 
         if (baseItem is not null && wantsPlayed is bool played)
         {
@@ -242,7 +270,8 @@ public class InsertActionFilter(
         User user,
         bool refreshItem = true,
         bool copy = false,
-        bool pending = false
+        bool pending = false,
+        Timing? timing = null
     )
     {
         BaseItem? baseItem = null;
@@ -263,7 +292,8 @@ public class InsertActionFilter(
                     ct,
                     copy,
                     savePeople: true,
-                    pending: pending
+                    pending: pending,
+                    timing: timing
                 );
             }
         );
@@ -376,7 +406,8 @@ public class InsertActionFilter(
         bool copy,
         bool refreshItem = true,
         bool streamSyncFollows = false,
-        bool pending = false
+        bool pending = false,
+        Timing? timing = null
     )
     {
         var isSeries = stremioMeta.Type == StremioMediaType.Series;
@@ -401,6 +432,7 @@ public class InsertActionFilter(
         // Fetch full metadata
         var cfg = GelatoPlugin.Instance!.GetConfig(userId);
         var meta = await cfg.Stremio.GetMetaAsync(stremioMeta);
+        timing?.Mark(TimedPhase.Meta);
         if (meta is null)
         {
             log.LogError(
@@ -418,8 +450,10 @@ public class InsertActionFilter(
             user,
             refreshItem,
             copy,
-            pending
+            pending,
+            timing
         );
+        timing?.Mark(TimedPhase.Import);
         if (baseItem is not null)
         {
             manager.RememberInsertedId(guid, baseItem.Id);

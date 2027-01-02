@@ -56,7 +56,8 @@ public sealed class MediaSourceManagerDecorator : IMediaSourceManager
         Lazy<ISessionManager> sessionManager,
         GelatoCache cache,
         ILocalizationManager localization,
-        InstantTrickplay previews
+        InstantTrickplay previews,
+        Timings timings
     )
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
@@ -108,7 +109,8 @@ public sealed class MediaSourceManagerDecorator : IMediaSourceManager
             manager,
             providerManager,
             remuxDb,
-            cache
+            cache,
+            timings
         );
         Segments = new SegmentRuns(libraryManager, log, mediaSegmentManager, segmentLookups);
     }

@@ -101,7 +101,7 @@ public sealed class RemuxDbContributor(
         CancellationToken ct
     )
     {
-        var versions = await client.GetVersionsAsync(title, ct).ConfigureAwait(false);
+        var versions = await client.GetVersionsAsync(title, false, ct).ConfigureAwait(false);
         return RemuxDbMapper.Match(
                 versions,
                 new StreamIdentity(

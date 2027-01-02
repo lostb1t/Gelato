@@ -26,6 +26,7 @@ public sealed class TranscodeManagerDecorator(
     ITranscodeManager inner,
     InstantTrickplay previews,
     KeptBytes kept,
+    Timings timings,
     ILogger<TranscodeManagerDecorator> log
 ) : ITranscodeManager, IDisposable
 {
@@ -57,6 +58,47 @@ public sealed class TranscodeManagerDecorator(
         string? workingDirectory = null
     )
     {
+        // A piece outside what the playback's ffmpeg makes has Jellyfin start the next one.
+        var jump =
+            state.Request is { DeviceId: { } id, PlaySessionId: { Length: > 0 } playback }
+            && _last.TryGetValue(id, out var last)
+            && string.Equals(last, playback, StringComparison.OrdinalIgnoreCase);
+        var timing = timings.Start(jump ? TimedOperation.Jump : TimedOperation.VideoStart);
+        // Only a progressive one is there at once: an HLS one when its first piece is.
+        var counts = transcodingJobType == TranscodingJobType.Hls && state.MediaSource?.Path.IsUrl() == true;
+        try
+        {
+            var job = await StartAsync(
+                    state,
+                    outputPath,
+                    commandLineArguments,
+                    userId,
+                    transcodingJobType,
+                    cancellationTokenSource,
+                    workingDirectory
+                )
+                .ConfigureAwait(false);
+            if (counts)
+                timing.Done();
+            return job;
+        }
+        catch (Exception ex) when (counts)
+        {
+            timing.Failed(ex, cancellationTokenSource.Token);
+            throw;
+        }
+    }
+
+    private async Task<TranscodingJob> StartAsync(
+        StreamState state,
+        string outputPath,
+        string commandLineArguments,
+        Guid userId,
+        TranscodingJobType transcodingJobType,
+        CancellationTokenSource cancellationTokenSource,
+        string? workingDirectory
+    )
+    {
         var hls = transcodingJobType == TranscodingJobType.Hls;
         var stream = state.MediaSource?.Path.IsUrl() == true;
         // Only HLS: a progressive one ends with its connection, and may be a download.
@@ -80,7 +122,7 @@ public sealed class TranscodeManagerDecorator(
         {
             if (address is null)
                 return await AtHostAsync(cancellationTokenSource).ConfigureAwait(false);
-            var job = await StartAsync(commandLineArguments, cancellationTokenSource).ConfigureAwait(false);
+            var job = await RunAsync(commandLineArguments, cancellationTokenSource).ConfigureAwait(false);
             if (!kept.Refused(address))
                 return job;
             // With what is kept it opens a film whose link ran out too, and ends with an empty piece
@@ -103,14 +145,14 @@ public sealed class TranscodeManagerDecorator(
         }
         return await AtHostAsync(new CancellationTokenSource()).ConfigureAwait(false);
 
-        Task<TranscodingJob> StartAsync(string arguments, CancellationTokenSource cts) =>
+        Task<TranscodingJob> RunAsync(string arguments, CancellationTokenSource cts) =>
             inner.StartFfMpeg(state, outputPath, arguments, userId, transcodingJobType, cts, workingDirectory);
 
         async Task<TranscodingJob> AtHostAsync(CancellationTokenSource cts)
         {
             try
             {
-                return await StartAsync(atHost, cts).ConfigureAwait(false);
+                return await RunAsync(atHost, cts).ConfigureAwait(false);
             }
             catch (FfmpegException) when (hls && stream)
             {

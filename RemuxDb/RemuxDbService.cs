@@ -42,13 +42,18 @@ public sealed class RemuxDbService(
     /// The versions RemuxDB knows for a movie or episode, or none when it is turned off or the
     /// title has no IMDb id.
     /// </summary>
-    public Task<IReadOnlyList<RemuxDbVersion>> LookupAsync(string? stremioId, CancellationToken ct)
+    /// <param name="waited">Whether somebody waits for the sync it is for.</param>
+    public Task<IReadOnlyList<RemuxDbVersion>> LookupAsync(
+        string? stremioId,
+        bool waited,
+        CancellationToken ct
+    )
     {
         var title = RemuxDbTitle.FromStremioId(stremioId);
         if (!Enabled || title is null)
             return Task.FromResult<IReadOnlyList<RemuxDbVersion>>([]);
 
-        return client.GetVersionsAsync(title, ct);
+        return client.GetVersionsAsync(title, waited, ct);
     }
 
     /// <summary>

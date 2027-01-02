@@ -41,7 +41,7 @@ public sealed class GelatoManager(
     ItemIdLookup idLookup,
     GelatoCache cache,
     IBaseItemManager baseItemManager,
-    StreamSyncLog syncLog,
+    Timings timings,
     PreviewFiles previews,
     PendingSearchTitles pendingTitles
 )
@@ -1265,7 +1265,8 @@ public sealed class GelatoManager(
         CancellationToken ct,
         bool copy = false,
         bool savePeople = false,
-        bool pending = false
+        bool pending = false,
+        Timing? timing = null
     )
     {
         var mediaType = meta.Type;
@@ -1375,7 +1376,7 @@ public sealed class GelatoManager(
         }
         else
         {
-            baseItem = await SyncSeriesTreesAsync(cfg, meta, ct, root: parent)
+            baseItem = await SyncSeriesTreesAsync(cfg, meta, ct, root: parent, timing: timing)
                 .ConfigureAwait(false);
         }
 
@@ -1710,8 +1711,22 @@ public sealed class GelatoManager(
         await RunExclusiveAsync(
                 item.Id,
                 async token =>
-                    count = await SyncStreamsCore(item, userId, waitedFor, token)
-                            .ConfigureAwait(false),
+                {
+                    var timing = timings.Start(TimedOperation.Streams, waitedFor);
+                    try
+                    {
+                        count = await SyncStreamsCore(item, userId, waitedFor, timing, token)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        // The addon's answer is what fails.
+                        if (timing[TimedPhase.Addon] == 0)
+                            timing.Mark(TimedPhase.Addon);
+                        timing.Failed(ex, token);
+                        throw;
+                    }
+                },
                 ct
             )
             .ConfigureAwait(false);
@@ -1799,11 +1814,11 @@ public sealed class GelatoManager(
         BaseItem item,
         Guid userId,
         bool waitedFor,
+        Timing timing,
         CancellationToken ct
     )
     {
         _log.LogDebug($"SyncStreams for {item.Id}");
-        var stopwatch = Stopwatch.StartNew();
         if (item is not Video video)
         {
             _log.LogWarning(
@@ -1868,9 +1883,9 @@ public sealed class GelatoManager(
         var stremio = cfg.Stremio;
         // Next to the addon's request: RemuxDB answers in well under a second, and gives up after
         // a few.
-        var remuxDbLookup = remuxDb.LookupAsync(uri.ExternalId, ct);
+        var remuxDbLookup = remuxDb.LookupAsync(uri.ExternalId, waitedFor, ct);
         var streams = await stremio.GetStreamsAsync(uri).ConfigureAwait(false);
-        var addonDone = stopwatch.Elapsed;
+        timing.Mark(TimedPhase.Addon);
 
         // Filter valid streams
         var torrents = 0;
@@ -1936,7 +1951,7 @@ public sealed class GelatoManager(
             return true;
         });
 
-        var hostsDone = stopwatch.Elapsed;
+        timing.Mark(TimedPhase.Hosts);
 
         // Get existing streams. A movie's rows only by Stremio id: movies of a collection share
         // the TmdbCollection id, and the other movies' rows would be treated as stale below.
@@ -2008,7 +2023,7 @@ public sealed class GelatoManager(
 
         LimitVersions(video, userId, acceptable!, existingByGuid);
 
-        var rowsDone = stopwatch.Elapsed;
+        timing.Mark(TimedPhase.Rows);
         var upsertedStreams = new List<Video>();
         var now = DateTime.UtcNow;
         IReadOnlyList<RemuxDbVersion> remuxDbVersions;
@@ -2021,7 +2036,7 @@ public sealed class GelatoManager(
             _log.LogWarning(ex, "RemuxDB lookup failed for {Id}", uri.ExternalId);
             remuxDbVersions = [];
         }
-        var remuxDbDone = stopwatch.Elapsed;
+        timing.Mark(TimedPhase.RemuxDb);
         var libraryOptions = libraryManager.GetLibraryOptions(video);
         var mediaInfo = new List<PendingMediaInfo>();
         var rowParent = CurrentParent();
@@ -2241,39 +2256,24 @@ public sealed class GelatoManager(
 
         upsertedStreams.Add(video);
 
-        stopwatch.Stop();
-
-        static string Seconds(TimeSpan time) =>
-            Math.Round(time.TotalSeconds, 1).ToString(CultureInfo.InvariantCulture);
+        timing.Mark(TimedPhase.Save);
 
         // Where the time went, for a report of slow syncs: the addon's answer, resolving the
         // streams' hosts, finding the rows there are, waiting for RemuxDB, writing the rows.
         _log.LogInformation(
-            "SyncStreams finished GelatoId={GelatoId} userId={UserId} duration={Duration}s streams={Count} remuxdb={RemuxDb} (addon {Addon}s, hosts {Hosts}s, rows {Rows}s, remuxdb {RemuxDbWait}s, save {Save}s)",
+            "SyncStreams finished GelatoId={GelatoId} userId={UserId} duration={Duration}ms streams={Count} remuxdb={RemuxDb} (addon {Addon}ms, hosts {Hosts}ms, rows {Rows}ms, remuxdb {RemuxDbWait}ms, save {Save}ms)",
             uri.ExternalId,
             userId,
-            Seconds(stopwatch.Elapsed),
+            timing.ElapsedMilliseconds,
             acceptable.Count,
             mediaInfo.Count,
-            Seconds(addonDone),
-            Seconds(hostsDone - addonDone),
-            Seconds(rowsDone - hostsDone),
-            Seconds(remuxDbDone - rowsDone),
-            Seconds(stopwatch.Elapsed - remuxDbDone)
+            timing[TimedPhase.Addon],
+            timing[TimedPhase.Hosts],
+            timing[TimedPhase.Rows],
+            timing[TimedPhase.RemuxDb],
+            timing[TimedPhase.Save]
         );
-        syncLog.Add(
-            new StreamSync(
-                video.Id,
-                waitedFor,
-                acceptable.Count,
-                torrents,
-                addonDone,
-                hostsDone - addonDone,
-                rowsDone - hostsDone,
-                remuxDbDone - rowsDone,
-                stopwatch.Elapsed - remuxDbDone
-            )
-        );
+        timing.Done(new StreamCounts(video.Id, acceptable.Count, torrents));
 
         return acceptable.Count;
     }
@@ -2984,7 +2984,8 @@ public sealed class GelatoManager(
         StremioMeta seriesMeta,
         CancellationToken ct,
         Series? existingSeries = null,
-        Folder? root = null
+        Folder? root = null,
+        Timing? timing = null
     )
     {
         // A catalog with a folder of its own creates its series there.
@@ -3037,7 +3038,9 @@ public sealed class GelatoManager(
                 };
 
                 tmpSeries.ParentId = seriesRootFolder.Id;
+                timing?.Mark(TimedPhase.Import);
                 await tmpSeries.RefreshMetadata(options, ct).ConfigureAwait(false);
+                timing?.Mark(TimedPhase.Details);
                 seriesRootFolder.AddChild(tmpSeries);
                 await tmpSeries.UpdateToRepositoryAsync(ItemUpdateType.MetadataImport, ct);
                 await ReattachWatchStateAsync([tmpSeries], ct).ConfigureAwait(false);

@@ -491,7 +491,7 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
 
         var runtime = row.RunTimeTicks.Value;
         var versions = await _remuxDb
-            .LookupAsync(row.GetProviderId("Stremio"), cancellationToken)
+            .LookupAsync(row.GetProviderId("Stremio"), false, cancellationToken)
             .ConfigureAwait(false);
         var found = versions
             .Where(v =>

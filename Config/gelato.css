@@ -1543,6 +1543,18 @@ dialog.gelatoSetup::backdrop {
 
 #gelatoConfigurationPage .statusLine { margin: .5em 0; font-size: .94em; }
 
+#gelatoConfigurationPage .statusTimes { width: 100%; border-collapse: collapse; }
+#gelatoConfigurationPage .statusTimes :is(th, td) {
+  padding: .55em .4em;
+  border-bottom: 1px solid var(--g-line);
+  font-weight: inherit;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+#gelatoConfigurationPage .statusTimes th:first-child { width: 100%; padding-left: 0; text-align: left; white-space: normal; }
+#gelatoConfigurationPage .statusTimes thead th { opacity: .78; font-size: .94em; }
+
 #gelatoConfigurationPage .statusReport {
   box-sizing: border-box;
   width: 100%;

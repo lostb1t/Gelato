@@ -140,6 +140,7 @@ internal sealed class StreamSyncOnOpen(
                                     .Value.GetSubtitlesAsync(
                                         uri.ExternalId,
                                         uri.MediaType,
+                                        false,
                                         CancellationToken.None
                                     )
                                     .ConfigureAwait(false);

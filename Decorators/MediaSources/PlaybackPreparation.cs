@@ -193,8 +193,12 @@ internal sealed class PlaybackPreparation(
                 .ConfigureAwait(false);
         }
 
+        // What a player waits for; the requests that follow PlaybackInfo carry none.
+        var timing = preProbe ? null : _http.ReadRequest(Timing.Of, null);
         var manager = _manager.Value;
-        var sources = decorator.GetStaticMediaSources(item, enablePathSubstitution, user);
+        IReadOnlyList<MediaSourceInfo> sources;
+        using (timing?.In(TimedPhase.Streams))
+            sources = decorator.GetStaticMediaSources(item, enablePathSubstitution, user);
 
         requestedSourceId ??= _http.ReadRequest(
             ctx => ctx.Items.TryGetValue("MediaSourceId", out var idObj) ? idObj as string : null,
@@ -337,7 +341,8 @@ internal sealed class PlaybackPreparation(
         // A pre-probe of this source is under way: its result is what plays, not a second probe.
         if (!preProbe && decorator.PreProbes.Running.TryGetValue(PreProbes.PreProbeKey(selected), out var running))
         {
-            await running.WaitAsync(ct).ConfigureAwait(false);
+            using (timing?.In(TimedPhase.Probe))
+                await running.WaitAsync(ct).ConfigureAwait(false);
             sources = decorator.GetStaticMediaSources(
                 owner.IsPrimaryVersion() ? owner : item,
                 enablePathSubstitution,
@@ -388,7 +393,8 @@ internal sealed class PlaybackPreparation(
             && decorator.PreProbes.Running.TryGetValue(probeKey, out var probing)
         )
         {
-            await probing.WaitAsync(ct).ConfigureAwait(false);
+            using (timing?.In(TimedPhase.Probe))
+                await probing.WaitAsync(ct).ConfigureAwait(false);
             return await GetPlaybackMediaSourcesCore(
                     item,
                     user,
@@ -409,10 +415,11 @@ internal sealed class PlaybackPreparation(
             var segmentTask = segmentLookups.IsDue(owner, libraryOptions)
                 ? decorator.Segments.RunSegmentProvidersAsync(owner, libraryOptions, ct)
                 : Task.CompletedTask;
-            var metadataTask = decorator.Probe.ProbeStreamAsync((Video)owner, selected.Path, ct);
+            var metadataTask = decorator.Probe.ProbeStreamAsync((Video)owner, selected.Path, !preProbe, ct);
             //  var subtitleTask = DownloadSubtitles((Video)owner, ct);
 
-            await Task.WhenAll(metadataTask, segmentTask).ConfigureAwait(false);
+            using (timing?.In(TimedPhase.Probe))
+                await Task.WhenAll(metadataTask, segmentTask).ConfigureAwait(false);
             var answered = await metadataTask.ConfigureAwait(false);
 
             // The debrid service's clip: its runtime and tracks are not saved on the row, so the
@@ -461,7 +468,10 @@ internal sealed class PlaybackPreparation(
 
             // The probe saved the file's chapters, which the lookup before it could not see.
             if (!keepsDetails && SegmentLookups.UsesChapters(owner))
-                await decorator.Segments.RunSegmentsAsync(owner, ct).ConfigureAwait(false);
+            {
+                using (timing?.In(TimedPhase.Segments))
+                    await decorator.Segments.RunSegmentsAsync(owner, ct).ConfigureAwait(false);
+            }
 
             var refreshed = decorator.GetStaticMediaSources(item, enablePathSubstitution, user);
             if (keepsDetails)
@@ -543,7 +553,8 @@ internal sealed class PlaybackPreparation(
         {
             // Also a row probed before: one IntroDB had nothing for is looked up again after a
             // while, and one whose chapters were never read gets their segments.
-            await decorator.Segments.EnsureSegmentsAsync(owner, ct).ConfigureAwait(false);
+            using (timing?.In(TimedPhase.Segments))
+                await decorator.Segments.EnsureSegmentsAsync(owner, ct).ConfigureAwait(false);
             if (fromRemuxDb && !preProbe)
                 decorator.Probe.ProbeLater(owner.Id);
         }
@@ -620,16 +631,20 @@ internal sealed class PlaybackPreparation(
         }
 
         // Once more from the start: FailOver passes over the stream marked dead since.
-        Task<IReadOnlyList<MediaSourceInfo>> PlayNextAsync() =>
-            GetPlaybackMediaSourcesCore(
-                item,
-                user,
-                allowMediaProbe,
-                enablePathSubstitution,
-                requestedSourceId,
-                false,
-                ct
-            );
+        async Task<IReadOnlyList<MediaSourceInfo>> PlayNextAsync()
+        {
+            using (timing?.In(TimedPhase.NextStream))
+                return await GetPlaybackMediaSourcesCore(
+                        item,
+                        user,
+                        allowMediaProbe,
+                        enablePathSubstitution,
+                        requestedSourceId,
+                        false,
+                        ct
+                    )
+                    .ConfigureAwait(false);
+        }
 
         // Gelato's sources name their item in the ETag (the first stream carries the movie's id).
         // Jellyfin's own, like a file merged in as a version, use the item's id.

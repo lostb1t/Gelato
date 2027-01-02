@@ -19,12 +19,38 @@ namespace Gelato.Services;
 public sealed class HealthReport(
     HealthService health,
     LibraryFolderService folders,
-    StreamSyncLog syncs,
+    Timings timings,
     ILibraryManager libraryManager,
     IServerApplicationHost appHost
 )
 {
-    private const int ListedSyncs = 15;
+    /// <summary>How many of each operation are listed with their parts.</summary>
+    private const int Listed = 4;
+
+    private static string Name(TimedOperation operation) =>
+        operation switch
+        {
+            TimedOperation.Search => "search",
+            TimedOperation.OpenMovie => "open a movie from search",
+            TimedOperation.OpenSeries => "open a series from search",
+            TimedOperation.Streams => "stream lookup",
+            TimedOperation.Playback => "start a playback",
+            TimedOperation.VideoStart => "first piece of a video",
+            TimedOperation.Jump => "jump in a video",
+            TimedOperation.Preview => "scrubbing preview",
+            TimedOperation.Probe => "probe",
+            TimedOperation.RemuxDb => "RemuxDB lookup",
+            TimedOperation.Subtitles => "subtitle lookup",
+            TimedOperation.CatalogImport => "catalog import",
+            _ => "other",
+        };
+
+    private static string Name(TimedPhase phase) =>
+        phase switch
+        {
+            TimedPhase.NextStream => "next stream",
+            _ => phase.ToString().ToLowerInvariant(),
+        };
 
     public async Task<string> BuildAsync()
     {
@@ -86,17 +112,62 @@ public sealed class HealthReport(
             $"- last catalog import: {(import.Running ? "running" : import.LastEnd is { } end ? $"{Math.Max(0, (DateTime.UtcNow - end).TotalHours).ToString("0", CultureInfo.InvariantCulture)} h ago" : "none recorded")}{(import.LastStatus is null ? "" : ", " + import.LastStatus)}"
         );
 
-        var recent = syncs.Read();
-        Line($"");
-        Line($"Stream lookups since the last restart: {(recent.Length == 0 ? "none" : $"the last {Math.Min(recent.Length, ListedSyncs)}, in seconds")}");
-        foreach (var sync in recent.TakeLast(ListedSyncs))
-        {
-            Line(
-                $"- {sync.Total.TotalSeconds:0.0} (addon {sync.Addon.TotalSeconds:0.0}, hosts {sync.Hosts.TotalSeconds:0.0}, rows {sync.Rows.TotalSeconds:0.0}, remuxdb {sync.RemuxDb.TotalSeconds:0.0}, save {sync.Save.TotalSeconds:0.0}), {sync.Streams} streams, {sync.Torrents} torrents skipped{(sync.Waited ? "" : ", in the background")}"
-            );
-        }
+        AddTimes(Line);
 
         return text.ToString();
+    }
+
+    /// <summary>A table, which GitHub draws as one, and the last ones that have parts.</summary>
+    private void AddTimes(Action<FormattableString> line)
+    {
+        var all = timings.Summarize();
+        line($"");
+        if (all.Count == 0)
+        {
+            line($"Times since the last restart: none");
+            return;
+        }
+
+        static string Ms(int? value) => value is null ? "-" : $"{Number(value)} ms";
+        static string Number(int? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "-";
+
+        line($"Times since the last restart (median and p95 of the last 100 of each)");
+        line($"");
+        line($"| {"",-35} | {"count",6} | {"median",9} | {"p95",9} | {"failed",6} | {"timed out",9} |");
+        line($"| :{new string('-', 34)} | {new string('-', 5)}: | {new string('-', 8)}: | {new string('-', 8)}: | {new string('-', 5)}: | {new string('-', 8)}: |");
+        foreach (var t in all)
+        {
+            var name = Name(t.Operation) + (t.Waited ? "" : ", background");
+            line($"| {name,-35} | {t.Count,6} | {Ms(t.Median),9} | {Ms(t.P95),9} | {t.Failed,6} | {t.TimedOut,9} |");
+        }
+
+        line($"");
+        line($"The last ones, with the parts in ms");
+        var last = all.Select(t => t.Operation)
+            .Distinct()
+            .SelectMany(o =>
+                timings.Read(o).Where(t => t.Phases.Count > 0).TakeLast(Listed).Select(t => (Operation: o, Timed: t))
+            );
+        foreach (var (operation, t) in last)
+        {
+            var parts = t.Phases.Select(p => (Name: Name(p.Phase), Ms: Timings.Milliseconds(p.Time))).ToList();
+            parts.RemoveAll(p => p.Ms == 0);
+            var total = Timings.Milliseconds(t.Total);
+            // Jellyfin's own share, where the parts are only what Gelato did.
+            var rest = total - parts.Sum(p => p.Ms);
+            if (rest > parts.Count)
+                parts.Add(("rest", rest));
+            var found = t.Streams is { } s ? $", {Number(s.Streams)} streams, {Number(s.Torrents)} torrents skipped" : "";
+            var result = t.Result switch
+            {
+                TimedResult.Failed => ", failed",
+                TimedResult.TimedOut => ", timed out",
+                _ => "",
+            };
+            line(
+                $"- {Name(operation)}: {total} ms ({string.Join(", ", parts.Select(p => p.Name + " " + Number(p.Ms)))}){found}{result}{(t.Waited ? "" : ", in the background")}"
+            );
+        }
     }
 
     private static string Platform()

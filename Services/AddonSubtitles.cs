@@ -60,7 +60,7 @@ public sealed class AddonSubtitles(
         if (SubtitleProvider.SearchId(request) is not { Length: > 0 } id)
             return [];
         var all = await provider
-            .Value.GetSubtitlesAsync(id, SubtitleProvider.MediaType(request), CancellationToken.None)
+            .Value.GetSubtitlesAsync(id, SubtitleProvider.MediaType(request), true, CancellationToken.None)
             .ConfigureAwait(false);
         return
         [
