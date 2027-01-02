@@ -55,19 +55,15 @@ public sealed class PrivateSearchTitles(
             return;
 
         var owner = OwnerTag(userId);
-        var tags = item.Tags ?? [];
-        if (tags.Contains(Tag, StringComparer.OrdinalIgnoreCase)
-            && tags.Contains(owner, StringComparer.OrdinalIgnoreCase))
-            return;
+        Change(item, saved =>
+        {
+            var tags = saved.Tags ?? [];
+            if (IsPrivate(saved) && tags.Contains(owner, StringComparer.OrdinalIgnoreCase))
+                return null;
 
-        item.Tags =
-        [
-            .. tags.Where(t => !t.Equals(Tag, StringComparison.OrdinalIgnoreCase)
-                && !t.Equals(owner, StringComparison.OrdinalIgnoreCase)),
-            Tag,
-            owner,
-        ];
-        Save(item);
+            return [.. tags.Where(t => !t.Equals(Tag, StringComparison.OrdinalIgnoreCase)
+                && !t.Equals(owner, StringComparison.OrdinalIgnoreCase)), Tag, owner];
+        });
     }
 
     /// <summary>
@@ -81,15 +77,13 @@ public sealed class PrivateSearchTitles(
             return;
 
         var title = TitleOf(item);
-        if (title is null || !IsPrivate(title))
+        if (title is null)
             return;
 
         var owner = OwnerTag(userId);
-        if (title.Tags.Contains(owner, StringComparer.OrdinalIgnoreCase))
-            return;
-
-        title.Tags = [.. title.Tags, owner];
-        Save(title);
+        Change(title, saved => IsPrivate(saved) && !saved.Tags.Contains(owner, StringComparer.OrdinalIgnoreCase)
+            ? [.. saved.Tags, owner]
+            : null);
     }
 
     /// <summary>
@@ -103,20 +97,19 @@ public sealed class PrivateSearchTitles(
         var liveOwnerTags = existingUserIds.Select(OwnerTag).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var title in privateTitles)
         {
-            if (!IsPrivate(title)) continue;
-            var hasOwner = (title.Tags ?? []).Any(liveOwnerTags.Contains);
-            if (!hasOwner) Release(title);
+            Change(title, saved => IsPrivate(saved) && !saved.Tags.Any(liveOwnerTags.Contains)
+                ? [.. saved.Tags.Where(t => !IsMark(t))]
+                : null);
         }
     }
 
     /// <summary>Makes a title public: a catalog lists it for everyone.</summary>
     public void Release(BaseItem? item)
     {
-        if (TitleOf(item) is not { } title || !IsPrivate(title))
+        if (TitleOf(item) is not { } title)
             return;
 
-        title.Tags = [.. title.Tags.Where(t => !IsMark(t))];
-        Save(title);
+        Change(title, saved => IsPrivate(saved) ? [.. saved.Tags.Where(t => !IsMark(t))] : null);
     }
 
     // The movie or series a stream row, season or episode belongs to.
@@ -131,9 +124,6 @@ public sealed class PrivateSearchTitles(
             _ => item,
         };
 
-    private void Save(BaseItem item)
-    {
-        persistence.SaveItems([item], CancellationToken.None);
-        libraryManager.Value.RegisterItem(item);
-    }
+    private void Change(BaseItem item, Func<BaseItem, string[]?> change) =>
+        SearchTitleMarks.Change(item.Id, libraryManager.Value, persistence, change, item);
 }

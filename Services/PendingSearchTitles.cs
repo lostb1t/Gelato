@@ -47,13 +47,12 @@ public sealed class PendingSearchTitles(
         if (
             Mode == AddSearchTitlesMode.RightAway
             || (Mode == AddSearchTitlesMode.WithStreams && item is Series)
-            || IsPending(item)
-            || HasBeenUsed(item)
         )
             return;
 
-        item.Tags = [.. item.Tags ?? [], Tag];
-        Save(item);
+        if (!SearchTitleMarks.Change(item.Id, libraryManager.Value, persistence,
+                saved => IsPending(saved) || HasBeenUsed(saved) ? null : [.. saved.Tags ?? [], Tag], item))
+            return;
         // Another request may have found the movie and synced its streams before the mark was set.
         ReleaseWithStreams(item.Id);
     }
@@ -61,23 +60,17 @@ public sealed class PendingSearchTitles(
     /// <summary>
     /// Takes the mark off a title that waits for streams and has some, and off a series, which
     /// does not wait for any. For the moments a stream sync's own release can miss: the mark set
-    /// after the sync, a metadata refresh that read the tags before it and saved them after it, a
-    /// title hidden before the setting was changed. Does nothing in the other modes.
+    /// after the sync, or a title hidden before the setting was changed. Does nothing in the
+    /// other modes.
     /// </summary>
     /// <returns>Whether the title was released.</returns>
     public bool ReleaseWithStreams(Guid id)
     {
-        if (
-            Mode != AddSearchTitlesMode.WithStreams
-            || libraryManager.Value.GetItemById(id) is not { } item
-            // The database too: it can hold a mark the item in memory no longer has.
-            || !(IsPending(item) || Ids().Contains(id))
-            || !(item is Series || HasStreams(id))
-        )
+        if (Mode != AddSearchTitlesMode.WithStreams)
             return false;
 
-        Unmark(item);
-        return true;
+        return SearchTitleMarks.Change(id, libraryManager.Value, persistence,
+            saved => IsPending(saved) && (saved is Series || HasStreams(id)) ? WithoutMark(saved) : null);
     }
 
     private bool HasStreams(Guid id) =>
@@ -106,24 +99,15 @@ public sealed class PendingSearchTitles(
 
     public void Release(Guid id)
     {
-        if (
-            id == Guid.Empty
-            || libraryManager.Value.GetItemById(id) is not { } item
-            || !IsPending(item)
-        )
+        if (id == Guid.Empty)
             return;
 
-        Unmark(item);
+        SearchTitleMarks.Change(id, libraryManager.Value, persistence,
+            saved => IsPending(saved) ? WithoutMark(saved) : null);
     }
 
-    private void Unmark(BaseItem item)
-    {
-        item.Tags =
-        [
-            .. (item.Tags ?? []).Where(t => !t.Equals(Tag, StringComparison.OrdinalIgnoreCase)),
-        ];
-        Save(item);
-    }
+    private static string[] WithoutMark(BaseItem item) =>
+        [.. (item.Tags ?? []).Where(t => !t.Equals(Tag, StringComparison.OrdinalIgnoreCase))];
 
     /// <summary>Whether any user has played, started, favourited or liked <paramref name="item"/>.</summary>
     public bool HasBeenUsed(BaseItem item) =>
@@ -139,13 +123,6 @@ public sealed class PendingSearchTitles(
                     || data.PlayCount > 0
                 )
             );
-
-    // As the tree sync's mark: saved straight, and the library manager's copy is this one.
-    private void Save(BaseItem item)
-    {
-        persistence.SaveItems([item], CancellationToken.None);
-        libraryManager.Value.RegisterItem(item);
-    }
 }
 
 /// <summary>

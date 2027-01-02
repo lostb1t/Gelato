@@ -15,10 +15,27 @@ internal static class MetadataRefreshMarks
         return scope;
     }
 
+    // Synchronous explicit saves can be reentrant from the refresh's execution context.
+    [ThreadStatic]
+    private static int _explicitWrites;
+
+    public static IDisposable EnterExplicitWrite()
+    {
+        _explicitWrites++;
+        return new ExplicitWrite();
+    }
+
+    private sealed class ExplicitWrite : IDisposable
+    {
+        public void Dispose() => _explicitWrites--;
+    }
+
+    public static bool AppliesTo(BaseItem item) =>
+        _explicitWrites == 0 && Current.Value is { Active: true } scope && scope.Id == item.Id;
+
     public static void Restore(BaseItem item)
     {
-        var scope = Current.Value;
-        if (scope is null || scope.Id != item.Id || !scope.Active)
+        if (!AppliesTo(item))
             return;
 
         // The stored row, not the cached item or a snapshot taken before the refresh, is
