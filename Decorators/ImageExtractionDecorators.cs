@@ -5,11 +5,13 @@ using MediaBrowser.Controller.Providers;
 using MediaBrowser.Controller.Trickplay;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Entities;
+using Microsoft.AspNetCore.Http;
 
 namespace Gelato.Decorators;
 
 /// <summary>
-/// Keeps Jellyfin's chapter image extraction away from Gelato's items.
+/// Keeps Jellyfin's chapter image extraction away from Gelato's items, and answers a stream's
+/// chapter images with its scrubbing previews (<see cref="Services.ChapterPictures"/>).
 /// </summary>
 /// <remarks>
 /// The "Extract chapter images" task refreshes chapter images for every non-virtual video. A
@@ -22,7 +24,11 @@ namespace Gelato.Decorators;
 /// reports success and only clears image paths that no longer exist. Local files with a Stremio
 /// id are passed through.
 /// </remarks>
-public sealed class ChapterManagerDecorator(IChapterManager inner) : IChapterManager
+public sealed class ChapterManagerDecorator(
+    IChapterManager inner,
+    Services.ChapterPictures pictures,
+    IHttpContextAccessor http
+) : IChapterManager
 {
     public bool Supports(BaseItem item) => inner.Supports(item);
 
@@ -30,7 +36,12 @@ public sealed class ChapterManagerDecorator(IChapterManager inner) : IChapterMan
         inner.SaveChapters(item, chapters);
 
     public ChapterInfo? GetChapter(Guid baseItemId, int index) =>
-        inner.GetChapter(baseItemId, index);
+        pictures.Find(
+            baseItemId,
+            index,
+            http.ReadRequest(ctx => ctx.Request.Query["tag"].FirstOrDefault(), null),
+            inner.GetChapters
+        ) ?? inner.GetChapter(baseItemId, index);
 
     public IReadOnlyList<ChapterInfo> GetChapters(Guid baseItemId) => inner.GetChapters(baseItemId);
 

@@ -61,6 +61,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<SyncPlaySources>();
         services.AddSingleton<ItemIdLookup>();
         services.AddSingleton<ChapterNames>();
+        services.AddSingleton<ChapterPictures>();
         services.AddSingleton<FirstVersionChapters>();
         services.AddSingleton<SeriesLookupsAhead>();
         services.AddSingleton<GelatoManager>();
