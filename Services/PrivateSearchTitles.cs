@@ -98,13 +98,13 @@ public sealed class PrivateSearchTitles(
     /// that a title exists, and the deleted user's watch state is gone with their account, so
     /// making the title public again leaks nothing the search did not.
     /// </summary>
-    public void ReleaseOrphans(IEnumerable<BaseItem> privateTitles)
+    public void ReleaseOrphans(IEnumerable<BaseItem> privateTitles, IEnumerable<Guid> existingUserIds)
     {
+        var liveOwnerTags = existingUserIds.Select(OwnerTag).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var title in privateTitles)
         {
             if (!IsPrivate(title)) continue;
-            var hasOwner = (title.Tags ?? []).Any(t =>
-                t.StartsWith(OwnerPrefix, StringComparison.OrdinalIgnoreCase));
+            var hasOwner = (title.Tags ?? []).Any(liveOwnerTags.Contains);
             if (!hasOwner) Release(title);
         }
     }

@@ -218,34 +218,6 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
             .Any(p => p.ProviderId == "Stremio" && p.ProviderValue != "");
     }
 
-    /// <summary>
-    /// Private titles (<see cref="PrivateSearchTitles.Tag"/>) that carry no owner tag: their
-    /// owners were deleted, leaving the title hidden from everyone.
-    /// </summary>
-    public Guid[] PrivateTitlesWithoutOwner()
-    {
-        var privateClean = PrivateSearchTitles.Tag.GetCleanValue();
-        var ownerPrefix = PrivateSearchTitles.OwnerPrefix;
-        using var db = dbFactory.CreateDbContext();
-        var privateIds = db
-            .ItemValuesMap.AsNoTracking()
-            .Where(m => m.ItemValue.Type == ItemValueType.Tags && m.ItemValue.CleanValue == privateClean)
-            .Select(m => m.ItemId)
-            .Distinct()
-            .ToArray();
-        if (privateIds.Length == 0)
-            return [];
-
-        var ownedIds = db
-            .ItemValuesMap.AsNoTracking()
-            .Where(m => m.ItemValue.Type == ItemValueType.Tags && m.ItemValue.CleanValue.StartsWith(ownerPrefix))
-            .Select(m => m.ItemId)
-            .Distinct()
-            .ToArray();
-        var owned = ownedIds.ToHashSet();
-        return privateIds.Where(id => !owned.Contains(id)).ToArray();
-    }
-
     /// <summary>Whether any item has a <paramref name="provider"/> id.</summary>
     public bool AnyWithProvider(string provider)
     {

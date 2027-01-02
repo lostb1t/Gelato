@@ -59,9 +59,10 @@ public sealed class RemoveUnplayedSearchTitlesTask(
         // Search already reveals that the title exists, and the deleted user's watch state is gone.
         privateTitles.ReleaseOrphans(
             itemIds
-                .PrivateTitlesWithoutOwner()
+                .WithTag(PrivateSearchTitles.Tag)
                 .Select(id => libraryManager.GetItemById(id))
-                .OfType<BaseItem>()
+                .OfType<BaseItem>(),
+            userManager.GetUsers().Select(user => user.Id)
         );
 
         var cfg = GelatoPlugin.Instance!.Configuration;

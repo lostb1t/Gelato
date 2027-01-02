@@ -74,18 +74,19 @@ Console.WriteLine("PASS: failed creation preserves tags");
     Console.WriteLine("PASS: refresh restores private marks");
 }
 
-// A private title whose owner was deleted (no owner tag left) must be released: keeping it would
-// hide it from everyone, including admins.
+// Deleted users can leave their owner tags behind. Release only titles with no live owner.
 {
-    var orphan = new Movie { Id = Guid.NewGuid(), Tags = [PrivateSearchTitles.Tag] };
+    var deletedOwner = Guid.NewGuid();
+    var orphan = new Movie { Id = Guid.NewGuid(), Tags = [PrivateSearchTitles.Tag, PrivateSearchTitles.OwnerTag(deletedOwner), "genre"] };
     var orphanLibrary = Stub<ILibraryManager>.Create((method, args) =>
         method.Name == "GetItemById" && (Guid)args![0]! == orphan.Id ? orphan : null);
     var orphanPersistence = Stub<IItemPersistenceService>.Create((_, _) => null);
     var service = new PrivateSearchTitles(orphanPersistence, new(() => orphanLibrary), null!);
-    service.ReleaseOrphans([orphan]);
+    service.ReleaseOrphans([orphan], []);
     if (PrivateSearchTitles.IsPrivate(orphan)) throw new Exception("An orphaned private title must be released");
-    var owned = new Movie { Id = Guid.NewGuid(), Tags = [PrivateSearchTitles.Tag, PrivateSearchTitles.OwnerTag(Guid.NewGuid())] };
-    service.ReleaseOrphans([owned]);
+    var ownerId = Guid.NewGuid();
+    var owned = new Movie { Id = Guid.NewGuid(), Tags = [PrivateSearchTitles.Tag, PrivateSearchTitles.OwnerTag(ownerId)] };
+    service.ReleaseOrphans([owned], [ownerId]);
     if (!PrivateSearchTitles.IsPrivate(owned)) throw new Exception("A title with an owner must stay private");
     Console.WriteLine("PASS: orphan release");
 }
