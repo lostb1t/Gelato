@@ -86,6 +86,7 @@ public sealed class HealthService(
     GelatoItemRepository repository,
     Timings timings,
     ItemIdLookup lookup,
+    GelatoCache cache,
     IHttpClientFactory http,
     ILoggerFactory loggerFactory
 )
@@ -973,6 +974,15 @@ public sealed class HealthService(
             Add("addon-no-search", false, "movie");
         else if (search && !Searches("series"))
             Add("addon-no-search", false, "series");
+
+        // The addon has search, but the manifest the searches use was read while it had none.
+        if (search && cache.KnownProvider(url)?.SearchInUse is { } inUse)
+        {
+            var movie = !inUse.Movie && Searches("movie");
+            var series = !inUse.Series && Searches("series");
+            if (movie || series)
+                Add("search-not-back", false, movie && series ? null : movie ? "movie" : "series");
+        }
 
         if (users is null)
         {

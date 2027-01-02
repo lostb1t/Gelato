@@ -139,15 +139,26 @@ function words(p, noLibrary) {
       return {
         title: 'The addon' + forUsers + ' offers no metadata',
         see: 'Titles you open from search or import from a catalog can\'t be added to the library.',
-        fix: 'Add a metadata addon in AIOStreams, for example AIOMetadata or TMDB.',
+        fix: 'Add a metadata addon in AIOStreams, for example AIOMetadata or TMDB. If you have one there, it ' +
+          'didn\'t answer AIOStreams: check that it is running.',
         tab: users.length ? 'userconfigs' : 'addon',
       };
     case 'addon-no-search':
       return {
         title: 'The addon' + forUsers + ' can\'t search' + (p.Kind ? ' for ' + kind : ''),
         see: 'Jellyfin\'s search finds ' + (p.Kind ? kind : 'titles') + ' only when they are in your library already.',
-        fix: 'Turn on search for a metadata addon in AIOStreams.',
+        fix: 'Turn on search for a metadata addon in AIOStreams. If it is on, that addon didn\'t answer AIOStreams: ' +
+          'check that it is running.',
         tab: users.length ? 'userconfigs' : 'addon',
+      };
+    case 'search-not-back':
+      return {
+        title: 'Search' + (p.Kind ? ' for ' + kind : '') + ' is off for a few minutes' + forUsers,
+        see: 'The addon had no search when Gelato last asked, probably because a metadata addon didn\'t answer ' +
+          'AIOStreams. It has search again, but until Gelato asks again, search finds ' + (p.Kind ? kind : 'titles') +
+          ' only when they are in your library already.',
+        fix: 'Nothing to do: Gelato asks again about every 5 minutes. To have it now, select Refresh on the Catalogs tab.',
+        tab: 'catalogs',
       };
     case 'catalog-unlisted':
       return {
