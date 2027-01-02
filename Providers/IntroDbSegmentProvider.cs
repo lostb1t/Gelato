@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Gelato.RemuxDb;
 using Gelato.Services;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Enums;
@@ -30,7 +31,8 @@ namespace Gelato.Providers;
 /// <summary>
 /// Gelato's media segment provider: the intro, recap and outro from IntroDB for episodes, the end
 /// credits from IntroDB for movies and, with RemuxDB on, segments from a stream row's named
-/// chapters (Intro, Recap, Credits, Preview).
+/// chapters (Intro, Recap, Credits, Preview) or, without them, from those of the title's other
+/// files of the same length.
 /// </summary>
 /// <remarks>
 /// One provider for both, so nothing new has to be enabled in a library. Its <see cref="Name"/>
@@ -89,6 +91,7 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
     private readonly IntroDbClient _introDbClient;
     private readonly IChapterRepository _chapters;
     private readonly ChapterNames _names;
+    private readonly RemuxDbService _remuxDb;
     private readonly SegmentLookups _lookups;
     private readonly GelatoCache _cache;
     private readonly ILogger<IntroDbSegmentProvider> _logger;
@@ -100,6 +103,7 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
     /// <param name="introDbClient">IntroDB client.</param>
     /// <param name="chapters">The rows' chapters, from RemuxDB or the probe of their file.</param>
     /// <param name="names">Names for chapters the row's file only numbers.</param>
+    /// <param name="remuxDb">The chapters of the title's other files.</param>
     /// <param name="lookups">What was found for each row before.</param>
     /// <param name="cache">Remembers the episodes IntroDB has no intro for.</param>
     /// <param name="logger">Logger.</param>
@@ -108,6 +112,7 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
         IntroDbClient introDbClient,
         IChapterRepository chapters,
         ChapterNames names,
+        RemuxDbService remuxDb,
         SegmentLookups lookups,
         GelatoCache cache,
         ILogger<IntroDbSegmentProvider> logger
@@ -117,6 +122,7 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
         ArgumentNullException.ThrowIfNull(introDbClient);
         ArgumentNullException.ThrowIfNull(chapters);
         ArgumentNullException.ThrowIfNull(names);
+        ArgumentNullException.ThrowIfNull(remuxDb);
         ArgumentNullException.ThrowIfNull(lookups);
         ArgumentNullException.ThrowIfNull(cache);
         ArgumentNullException.ThrowIfNull(logger);
@@ -125,6 +131,7 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
         _introDbClient = introDbClient;
         _chapters = chapters;
         _names = names;
+        _remuxDb = remuxDb;
         _lookups = lookups;
         _cache = cache;
         _logger = logger;
@@ -199,7 +206,14 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
         }
 
         var chapters = UsesChapters(video);
-        var result = chapters ? AddChapterSegments(video, segments) : segments;
+        var result = chapters
+            ? await AddSameLengthSegmentsAsync(
+                    video,
+                    AddChapterSegments(video, segments),
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+            : segments;
 
         if (before is null || (chapters && !before.Chapters))
         {
@@ -427,8 +441,133 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
         }
 
         var taken = segments.Select(s => s.Type).ToHashSet();
-        var result = new List<MediaSegmentDto>(segments);
-        var added = 0;
+        var added = SegmentsOf(
+                chapters.ConvertAll(c => (c.StartPositionTicks, c.Name)),
+                row.RunTimeTicks ?? 0
+            )
+            .Where(s => !taken.Contains(s.Type))
+            .ToList();
+        if (added.Count == 0)
+        {
+            return segments;
+        }
+
+        _logger.LogDebug("{Count} segments from the chapters of {ItemId}.", added.Count, row.Id);
+        return [.. segments, .. added.Select(s => ToDto(row, s))];
+    }
+
+    /// <summary>How far the runtimes of two files of the same cut may be apart.</summary>
+    private const double SameLengthSeconds = 1;
+
+    /// <summary>
+    /// Adds an intro and end credits the row has none of, from the named chapters of the files
+    /// RemuxDB knows for the title that run as long as the row's: the time most of them agree on.
+    /// </summary>
+    /// <remarks>
+    /// Files name different moments "Credits" (the drawn ones, the black ones, after a scene). Where
+    /// they disagree the later start wins: a skip too early cuts off the end of a film, one too late
+    /// shows a few names.
+    /// </remarks>
+    private async Task<IReadOnlyList<MediaSegmentDto>> AddSameLengthSegmentsAsync(
+        Video row,
+        IReadOnlyList<MediaSegmentDto> segments,
+        CancellationToken cancellationToken
+    )
+    {
+        // Few movies have an intro: not worth a lookup, it is taken along with the credits.
+        var misses = (MediaSegmentType type) => segments.All(s => s.Type != type);
+        if (
+            row.RunTimeTicks is not > 0
+            || !(
+                misses(MediaSegmentType.Outro)
+                || (row is Episode && misses(MediaSegmentType.Intro))
+            )
+        )
+        {
+            return segments;
+        }
+
+        var runtime = row.RunTimeTicks.Value;
+        var versions = await _remuxDb
+            .LookupAsync(row.GetProviderId("Stremio"), cancellationToken)
+            .ConfigureAwait(false);
+        var found = versions
+            .Where(v =>
+                // Virtual ones are another file's, of up to ten seconds more or less.
+                !v.VirtualChapters
+                && v.Chapters is { Count: > 0 }
+                && v.Duration is { } duration
+                && Math.Abs(duration - (double)runtime / TicksPerSecond) <= SameLengthSeconds
+            )
+            .SelectMany(v =>
+                SegmentsOf(
+                        v.Chapters!.OrderBy(c => c.StartTime)
+                            .Select(c => (RemuxDbMapper.ToTicks(Math.Max(0, c.StartTime)), c.Title))
+                            .ToList(),
+                        runtime
+                    )
+                    .Select(s => s with { End = Math.Min(s.End, runtime) })
+                    .Where(s => IsPlausible(s, runtime))
+                    // A file with two of a type: the first.
+                    .DistinctBy(s => s.Type)
+            )
+            .Where(s => misses(s.Type))
+            .GroupBy(s => s.Type)
+            .Select(g => Agreed([.. g]))
+            .ToList();
+        if (found.Count == 0)
+        {
+            return segments;
+        }
+
+        _logger.LogDebug(
+            "{Count} segments for {ItemId} from other files of its length.",
+            found.Count,
+            row.Id
+        );
+        return [.. segments, .. found.Select(s => ToDto(row, s))];
+    }
+
+    private static bool IsPlausible(Segment segment, long runtime)
+    {
+        var length = segment.End - segment.Start;
+        return length >= 5 * TicksPerSecond
+            && segment.Type switch
+            {
+                // "Credits" at the start are the opening ones.
+                MediaSegmentType.Outro => segment.Start >= runtime * 0.6,
+                MediaSegmentType.Intro => segment.Start <= runtime * 0.4
+                    && length <= 300 * TicksPerSecond,
+                _ => false,
+            };
+    }
+
+    /// <summary>The segment most of the files have, as short as any of those has it.</summary>
+    private static Segment Agreed(IReadOnlyList<Segment> candidates)
+    {
+        List<Segment> Same(Segment one) =>
+            candidates.Where(s => Math.Abs(s.Start - one.Start) <= 2 * TicksPerSecond).ToList();
+
+        var agreed = candidates
+            .Select(Same)
+            .OrderByDescending(same => same.Count)
+            .ThenByDescending(same => same.Max(s => s.Start))
+            .First();
+        return new Segment(agreed[0].Type, agreed.Max(s => s.Start), agreed.Min(s => s.End));
+    }
+
+    private readonly record struct Segment(MediaSegmentType Type, long Start, long End);
+
+    /// <summary>
+    /// The segments chapters name, each from its start to the next chapter's (the runtime for the
+    /// last).
+    /// </summary>
+    private static List<Segment> SegmentsOf(
+        IReadOnlyList<(long Start, string? Name)> chapters,
+        long runtime
+    )
+    {
+        var result = new List<Segment>();
         for (var i = 0; i < chapters.Count; i++)
         {
             var name = chapters[i].Name?.Trim();
@@ -438,49 +577,34 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
             }
 
             var type = ChapterTypes.FirstOrDefault(t => t.Title.IsMatch(name));
-            if (type.Title is null || taken.Contains(type.Type))
-            {
-                continue;
-            }
-
-            var start = chapters[i].StartPositionTicks;
-            var end =
-                i + 1 < chapters.Count ? chapters[i + 1].StartPositionTicks : row.RunTimeTicks ?? 0;
-            if (end <= start)
+            var start = chapters[i].Start;
+            var end = i + 1 < chapters.Count ? chapters[i + 1].Start : runtime;
+            if (type.Title is null || end <= start)
             {
                 continue;
             }
 
             // "Credits" followed by "End Credits": one segment.
-            if (
-                result.Count > segments.Count
-                && result[^1].Type == type.Type
-                && result[^1].EndTicks == start
-            )
+            if (result.Count > 0 && result[^1].Type == type.Type && result[^1].End == start)
             {
-                result[^1].EndTicks = end;
+                result[^1] = result[^1] with { End = end };
                 continue;
             }
 
-            result.Add(
-                new MediaSegmentDto
-                {
-                    ItemId = row.Id,
-                    StartTicks = start,
-                    EndTicks = end,
-                    Type = type.Type,
-                }
-            );
-            added++;
-        }
-
-        if (added > 0)
-        {
-            _logger.LogDebug("{Count} segments from the chapters of {ItemId}.", added, row.Id);
+            result.Add(new Segment(type.Type, start, end));
         }
 
         return result;
     }
+
+    private static MediaSegmentDto ToDto(Video row, Segment segment) =>
+        new()
+        {
+            ItemId = row.Id,
+            StartTicks = segment.Start,
+            EndTicks = segment.End,
+            Type = segment.Type,
+        };
 
     private bool TryGetImdbId(Video video, out string imdbId)
     {
