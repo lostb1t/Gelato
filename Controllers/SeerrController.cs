@@ -117,6 +117,11 @@ public class SeerrController(
             return NotFound();
         }
 
+        meta = meta.WithTmdbId(
+            ids.GetValueOrDefault(nameof(MediaBrowser.Model.Entities.MetadataProvider.Tmdb)),
+            mediaType
+        );
+
         // A series gets all its seasons, whichever Seerr asked for: Gelato fetches the episodes as
         // it does for any series.
         var (item, created) = await manager

@@ -43,6 +43,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<ImageResourceFilter>();
         services.AddSingleton<DeleteResourceFilter>();
         services.AddSingleton<DownloadFilter>();
+        services.AddSingleton<DeadStreamFilter>();
         services.AddSingleton<StreamUserDataFilter>();
         services.AddSingleton<VersionActionFilter>();
         services.AddSingleton<HiddenListingFilter>();
@@ -51,12 +52,20 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<PrivateSearchTitles>();
         services.AddSingleton<ParentalRatings>();
         services.AddSingleton<MediaSegmentFilter>();
+        services.AddSingleton<ShortPiecesFilter>();
+        services.AddSingleton<PlaybackTimingFilter>();
+        services.AddSingleton<ResumeStartFilter>();
+        services.AddSingleton<SlowSubtitleFilter>();
         services.AddSingleton<LibraryStructureFilter>();
         services.AddSingleton<SyncPlayFilter>();
         services.AddSingleton<ItemEditLocks>();
         services.AddSingleton<ItemEditFilter>();
         services.AddSingleton<SyncPlaySources>();
         services.AddSingleton<ItemIdLookup>();
+        services.AddSingleton<ChapterNames>();
+        services.AddSingleton<ChapterPictures>();
+        services.AddSingleton<FirstVersionChapters>();
+        services.AddSingleton<SeriesLookupsAhead>();
         services.AddSingleton<GelatoManager>();
         services.AddSingleton<ItemWriteCounter>();
         services.AddSingleton<GelatoCache>();
@@ -75,17 +84,27 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<CatalogService>();
         services.AddSingleton<CatalogImportService>();
         services.AddSingleton<LibraryFolderService>();
+        services.AddSingleton<Timings>();
+        services.AddSingleton<PreviewFiles>();
+        services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<PreviewFiles>());
+        services.AddSingleton<KeptBytes>();
+        services.AddSingleton<InstantTrickplay>();
+        services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<InstantTrickplay>());
+        services.AddSingleton<HealthService>();
+        services.AddSingleton<HealthReport>();
         services.AddSingleton<PalcoCacheService>();
         services.AddSingleton<SegmentLookups>();
         services.AddSingleton<IHostedService, GelatoJavaScriptRegistrationService>();
         services.AddSingleton<IHostedService, UpgradeRepairService>();
         services.AddSingleton<IHostedService, StreamUserDataSync>();
         services.AddSingleton<IHostedService, PendingSearchTitlesRelease>();
+        services.AddSingleton<IHostedService, MultiEpisodeFileWatchState>();
         services.AddSingleton<IHostedService, PreProbeNextEpisodeService>();
         services.AddSingleton<IHostedService, LegacyRowAdoptionService>();
         services.AddSingleton<IHostedService, ParkedItemAdoption>();
         services.AddSingleton<IHostedService, VersionLinkRepair>();
         services.AddSingleton<SubtitleProvider>();
+        services.AddSingleton<AddonSubtitles>();
         services.AddSingleton<ISubtitleProvider>(sp => sp.GetRequiredService<SubtitleProvider>());
         services.AddSingleton(sp => new Lazy<SubtitleProvider>(
             sp.GetRequiredService<SubtitleProvider>
@@ -138,6 +157,23 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             .ConfigurePrimaryHttpMessageHandler(() =>
                 new SocketsHttpHandler { ConnectCallback = StreamHosts.ConnectAsync }
             );
+        // The same rule. Debrid nodes shut out who opens many connections, and with that playback:
+        // the previews keep to two, held open and used again.
+        services
+            .AddHttpClient(InstantTrickplay.ClientName)
+            .SetHandlerLifetime(TimeSpan.FromMinutes(30))
+            .ConfigurePrimaryHttpMessageHandler(sp =>
+            {
+                var previews = sp.GetRequiredService<InstantTrickplay>();
+                return new SocketsHttpHandler
+                {
+                    MaxConnectionsPerServer = InstantTrickplay.Connections,
+                    PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
+                    // Ends the attempt itself: without it one goes on after its request gave up.
+                    ConnectTimeout = TimeSpan.FromSeconds(3),
+                    ConnectCallback = previews.ConnectAsync,
+                };
+            });
         services.AddSingleton<RemuxDbContributor>();
         services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<RemuxDbContributor>());
         services.AddSingleton<RemuxDbService>();
@@ -146,10 +182,15 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services
             .DecorateSingle<IDtoService, DtoServiceDecorator>()
             .DecorateSingle<IMediaSourceManager, MediaSourceManagerDecorator>()
+            .DecorateSingle<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>(
+                (_, inner) => MediaEncoderProxy.Around(inner)
+            )
+            .DecorateSingle<MediaBrowser.Controller.MediaEncoding.ITranscodeManager, TranscodeManagerDecorator>()
             .DecorateSingle<ISimilarItemsManager, SimilarItemsManagerDecorator>()
             .DecorateSingle<ICollectionManager, CollectionManagerDecorator>()
             .DecorateSingle<IPlaylistManager, PlaylistManagerDecorator>()
             .DecorateSingle<ISubtitleManager, SubtitleManagerDecorator>()
+            .DecorateSingle<MediaBrowser.Controller.MediaEncoding.ISubtitleEncoder, SubtitleEncoderDecorator>()
             .DecorateSingle<IProviderManager, ProviderManagerDecorator>()
             .DecorateSingle<IImageProcessor, ImageProcessorDecorator>()
             .DecorateSingle<ITrickplayManager, TrickplayManagerDecorator>()
@@ -160,6 +201,8 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             () => (ProviderManagerDecorator)sp.GetRequiredService<IProviderManager>()));
         services.AddSingleton(sp => new Lazy<ILibraryManager>(
             sp.GetRequiredService<ILibraryManager>));
+        services.AddSingleton(sp => new Lazy<IMediaSourceManager>(
+            sp.GetRequiredService<IMediaSourceManager>));
         services.AddSingleton(sp => new Lazy<IProviderManager>(
             sp.GetRequiredService<IProviderManager>));
         services.AddSingleton(sp => new Lazy<ISubtitleManager>(
@@ -176,6 +219,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
 
         services.PostConfigure<Microsoft.AspNetCore.Mvc.MvcOptions>(o =>
         {
+            o.Filters.AddService<PlaybackTimingFilter>(order: -1);
             o.Filters.AddService<InsertActionFilter>(order: 1);
             o.Filters.AddService<SearchActionFilter>(order: 2);
             o.Filters.AddService<PersonActionFilter>(order: 2);
@@ -186,11 +230,15 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             // After InsertActionFilter: a search result's download names the result, which that
             // one puts into the library first, and it keeps the media source the request names.
             o.Filters.AddService<DownloadFilter>(order: 2);
+            o.Filters.AddService<DeadStreamFilter>();
             o.Filters.AddService<StreamUserDataFilter>();
             o.Filters.AddService<VersionActionFilter>();
             o.Filters.AddService<HiddenListingFilter>();
             o.Filters.AddService<PendingTagFilter>();
             o.Filters.AddService<MediaSegmentFilter>();
+            o.Filters.AddService<ShortPiecesFilter>();
+            o.Filters.AddService<ResumeStartFilter>();
+            o.Filters.AddService<SlowSubtitleFilter>();
             o.Filters.AddService<LibraryStructureFilter>();
             o.Filters.AddService<SyncPlayFilter>();
             o.Filters.AddService<ItemEditFilter>();
@@ -284,7 +332,16 @@ public static class ServiceCollectionDecorationExtensions
     public static IServiceCollection DecorateSingle<TService, TDecorator>(
         this IServiceCollection services
     )
-        where TDecorator : class, TService
+        where TDecorator : class, TService =>
+        services.DecorateSingle<TService>(
+            (sp, inner) => ActivatorUtilities.CreateInstance<TDecorator>(sp, inner)
+        );
+
+    public static IServiceCollection DecorateSingle<TService>(
+        this IServiceCollection services,
+        Func<IServiceProvider, TService, TService> decorate
+    )
+        where TService : notnull
     {
         var original = services.LastOrDefault(sd => sd.ServiceType == typeof(TService));
         if (original is null)
@@ -298,7 +355,7 @@ public static class ServiceCollectionDecorationExtensions
                 sp =>
                 {
                     var inner = (TService)BuildInner(sp, original);
-                    return ActivatorUtilities.CreateInstance<TDecorator>(sp, inner);
+                    return decorate(sp, inner);
                 },
                 original.Lifetime
             )

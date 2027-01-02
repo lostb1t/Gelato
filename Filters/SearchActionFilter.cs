@@ -5,6 +5,8 @@ using Gelato.Services;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Database.Implementations.Enums;
+using Jellyfin.Extensions;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
@@ -29,6 +31,7 @@ public class SearchActionFilter(
     GelatoManager manager,
     LibraryFolderService libraryFolders,
     ParentalRatings parental,
+    Timings timings,
     ILogger<SearchActionFilter> log
 ) : IAsyncActionFilter, IOrderedFilter
 {
@@ -80,6 +83,7 @@ public class SearchActionFilter(
         // The catalogs are asked first and awaited after Jellyfin's own search has run: neither
         // half needs the other's answer, the library's takes 45 to 70 ms and the addon's 25 ms
         // to two seconds, so one after the other a search waited for both.
+        var timing = timings.Start(TimedOperation.Search);
         var addon = SearchMetasAsync(searchTerm, requestedTypes, cfg, stremio, userId, folders);
 
         // A client asks for every type it wants in one request: the web client's global search
@@ -88,20 +92,15 @@ public class SearchActionFilter(
         // inside Live TV, where the client asks for TvChannel alone and the search never gets
         // this far (lostb1t/Gelato#162). Let Jellyfin answer for everything it holds and put its
         // results after the addon's.
-        ActionExecutedContext? executed;
-        IReadOnlyList<BaseItemDto> localItems;
-        int localTotal;
-        bool cut;
+        ActionExecutedContext executed;
+        IReadOnlyList<Guid> listing;
         try
         {
-            (executed, localItems, localTotal, cut) = await SearchLibraryAsync(
-                ctx,
-                next,
-                start + limit
-            );
+            (executed, listing) = await ListLibraryMatchesAsync(ctx, next, searchTerm, userId);
         }
-        catch
+        catch (Exception ex)
         {
+            timing.Failed(ex, ctx.HttpContext.RequestAborted);
             // Nobody awaits the addon's answer any more. Its failure was logged where it
             // happened; looking at it here keeps it from surfacing as an unobserved exception.
             _ = addon.ContinueWith(
@@ -113,7 +112,19 @@ public class SearchActionFilter(
 
         // Fails the request when no catalog answered, as before: after the library's half now,
         // whose answer is dropped with it.
-        var metas = await addon;
+        timing.Mark(TimedPhase.Library);
+        List<StremioMeta> metas;
+        try
+        {
+            metas = await addon;
+        }
+        catch (Exception ex)
+        {
+            timing.Mark(TimedPhase.Addon);
+            timing.Failed(ex, ctx.HttpContext.RequestAborted);
+            throw;
+        }
+        timing.Mark(TimedPhase.Addon);
 
         // The addon's result for a title the library already has and the library's own item are
         // the same title twice. The addon's half answers with the library's item where there is
@@ -121,38 +132,29 @@ public class SearchActionFilter(
         // owned title belongs where its result was — so the library half only has to leave those
         // items out. What stays in it is what the addon did not answer for: a file the library
         // holds that no catalog carries.
-        ctx.TryGetActionArgument<ItemFields[]>("fields", out var fields, []);
+        var options = LibraryItemOptions(ctx);
         var (dtos, covered) = await ConvertMetasToDtos(
             metas,
             userId,
-            fields,
+            options,
             scope,
             folders,
             ctx.HttpContext.RequestAborted
         );
-        var libraryItems = localItems.Where(i => !covered.Contains(i.Id)).ToArray();
-        var paged = dtos.Concat(libraryItems).Skip(start).Take(limit).ToArray();
 
-        // What the library adds behind the addon's results. An answer that was not cut at the end
-        // of the page is all of it. One that was cut is counted through the query the list itself
-        // comes from, the owned titles left out, so every page of a search reports the total its
-        // last page ends at, which is what a client pages by. A client that asked for no total
-        // (the web client's search) pays for no count and gets the estimate from Jellyfin's own
-        // number, which grows with the page and counts owned titles the library's matches may
-        // not hold.
-        var library = libraryItems.Length;
-        if (cut)
-        {
-            ctx.TryGetActionArgument("enableTotalRecordCount", out var wantsTotal, true);
-            library = Math.Max(
-                library,
-                wantsTotal
-                    ? await CountLibraryMatchesAsync(ctx, covered)
-                    : localTotal - covered.Count
-            );
-        }
+        // The page is cut from the whole list, so the pages of a search fit together and the total
+        // is where the last one ends.
+        var all = cfg.SearchFilesFirst
+            ? await OrderFilesFirstAsync(listing, dtos, covered, ctx.HttpContext.RequestAborted)
+            :
+            [
+                .. dtos.Select(d => new Result(d.Id, d)),
+                .. listing.Where(id => !covered.Contains(id)).Select(id => new Result(id, null)),
+            ];
+        var paged = BuildPage([.. all.Skip(start).Take(limit)], options, FindUser(userId));
 
-        var total = dtos.Count + library;
+        timing.Mark(TimedPhase.Answer);
+        timing.Done();
 
         // addon: what the addon's half answers with, after invalid and duplicate results are
         // dropped; owned: of those, titles the library already has; library: what the library
@@ -165,41 +167,70 @@ public class SearchActionFilter(
             limit,
             dtos.Count,
             covered.Count,
-            library,
+            all.Count - dtos.Count,
             paged.Length,
-            total
+            all.Count
         );
 
         var result = new OkObjectResult(
-            new QueryResult<BaseItemDto> { Items = paged, TotalRecordCount = total }
+            new QueryResult<BaseItemDto> { Items = paged, TotalRecordCount = all.Count }
         );
 
         // Setting ctx.Result only short-circuits while the action has not run; once next() has
         // been awaited the answer is the executed context's.
-        if (executed is null)
-            ctx.Result = result;
-        else
-            executed.Result = result;
+        executed.Result = result;
     }
 
     /// <summary>
-    /// Runs the untouched Jellyfin search for the item types the request asked for and returns its
-    /// items, its total and whether the answer was cut at <paramref name="upTo"/>. It answers for
-    /// every type, movies and series included: the library's own copy of a title the addon
-    /// answered for is taken out of the concatenation afterwards, which leaves the files the
-    /// library holds that no catalog carries findable.
+    /// The user a request acts for, null for one without a user: an API key that names none.
+    /// GetUserById throws on the empty guid that leaves behind, which answered every search made
+    /// that way with a 400. Without a user nothing is hidden, as in Jellyfin's own search.
     /// </summary>
+    private User? FindUser(Guid userId) =>
+        userId == Guid.Empty ? null : userManager.GetUserById(userId);
+
+    // More than any page anyone reaches; a term that matches more ends there, and its total says so.
+    private const int MaxLibraryMatches = 5000;
+
+    /// <summary>
+    /// Runs Jellyfin's search for the item types the request asked for and returns the ids of
+    /// everything it lists, whatever the page, in its order: the providers' score, then the sort
+    /// name. It answers for every type, movies and series included: the library's own copy of a
+    /// title the addon answered for is taken out afterwards, which leaves the files the library
+    /// holds that no catalog carries findable.
+    /// </summary>
+    /// <remarks>
+    /// Jellyfin 12 asks its search providers for three times the limit and sorts and filters what
+    /// they return, so a longer answer is no continuation of a shorter one: pages cut from it
+    /// repeated titles and left others out, and a filter dropped matches it never saw. The
+    /// providers are asked for all matches here instead, and Jellyfin's action lists them as the
+    /// ids of the request, under the user, the scope and the filters the request has.
+    /// <see cref="SearchListing"/> keeps the items from being loaded for it.
+    /// </remarks>
     private async Task<(
-        ActionExecutedContext? Executed,
-        IReadOnlyList<BaseItemDto> Items,
-        int Total,
-        bool Cut
-    )> SearchLibraryAsync(ActionExecutingContext ctx, ActionExecutionDelegate next, int upTo)
+        ActionExecutedContext Executed,
+        IReadOnlyList<Guid> Ids
+    )> ListLibraryMatchesAsync(
+        ActionExecutingContext ctx,
+        ActionExecutionDelegate next,
+        string searchTerm,
+        Guid userId
+    )
     {
-        // Jellyfin pages its own answer, so ask it for everything up to the end of the page that
-        // is being served and page the concatenation here.
-        ctx.ActionArguments["startIndex"] = 0;
-        ctx.ActionArguments["limit"] = upTo;
+        var scores = await ScoreLibraryMatchesAsync(ctx, searchTerm, userId);
+        ctx.ActionArguments["startIndex"] = null;
+        ctx.ActionArguments["limit"] = null;
+        // Without a hit Jellyfin lists by the term itself, which is left to it.
+        if (scores.Count > 0)
+        {
+            ctx.ActionArguments["searchTerm"] = null;
+            ctx.ActionArguments["sortBy"] = new[] { ItemSortBy.SortName };
+            ctx.ActionArguments["sortOrder"] = new[] { SortOrder.Ascending };
+        }
+
+        ctx.TryGetActionArgument<Guid[]>("ids", out var named, []);
+        var listing = SearchListing.Begin(ctx.HttpContext, [.. named.Union(scores.Keys)]);
+        ctx.ActionArguments["ids"] = listing.Candidates;
 
         var executed = await next();
 
@@ -209,43 +240,33 @@ public class SearchActionFilter(
         {
             log.LogWarning(ex, "The library search failed");
             executed.ExceptionHandled = true;
-            return (executed, [], 0, false);
+            return (executed, []);
         }
 
-        if (
-            executed.Result is ObjectResult { Value: QueryResult<BaseItemDto> local }
-            && local.Items is { } items
-        )
-        {
-            // The total of an answer that was cut is no total: Jellyfin 12.1 asks its search
-            // providers for three times the limit and counts what they returned, so it grew with
-            // the page (30 for a first page of 10, 60 for the second).
-            return (executed, items, local.TotalRecordCount, items.Count >= upTo);
-        }
-
-        return (executed, [], 0, false);
+        var ids =
+            listing.Ids
+            ?? (
+                executed.Result is ObjectResult { Value: QueryResult<BaseItemDto> local }
+                    ? local.Items.Select(i => i.Id)
+                    : []
+            );
+        return (executed, [.. ids.OrderByDescending(id => scores.GetValueOrDefault(id))]);
     }
 
-    private const int MaxCountedLibraryMatches = 5000;
-
-    /// <summary>
-    /// How many items the library search lists for this request behind the addon's results,
-    /// whatever the page: the providers' hits without a limit, under the user and the scope the
-    /// request has, without the items in <paramref name="covered"/>.
-    /// </summary>
-    private async Task<int> CountLibraryMatchesAsync(
+    /// <summary>What Jellyfin's search providers find for the request, with their scores.</summary>
+    private async Task<Dictionary<Guid, float>> ScoreLibraryMatchesAsync(
         ActionExecutingContext ctx,
-        IReadOnlyCollection<Guid> covered
+        string searchTerm,
+        Guid userId
     )
     {
-        ctx.TryGetUserId(out var userId);
-        ctx.TryGetActionArgument<string>("searchTerm", out var searchTerm);
+        if (string.IsNullOrWhiteSpace(searchTerm))
+            return [];
+
         ctx.TryGetActionArgument<BaseItemKind[]>("includeItemTypes", out var include, []);
         ctx.TryGetActionArgument<BaseItemKind[]>("excludeItemTypes", out var exclude, []);
         ctx.TryGetActionArgument<MediaType[]>("mediaTypes", out var mediaTypes, []);
         ctx.TryGetActionArgument<Guid?>("parentId", out var parentId);
-        if (string.IsNullOrWhiteSpace(searchTerm))
-            return 0;
 
         var hits = await searchManager
             .GetSearchResultsAsync(
@@ -257,36 +278,112 @@ public class SearchActionFilter(
                     ExcludeItemTypes = exclude,
                     MediaTypes = mediaTypes,
                     ParentId = parentId,
-                    // Without a limit the providers stop at 100. A fixed cap keeps the count the
-                    // same for every page; a term matching more than this is no page anyone reaches.
-                    Limit = MaxCountedLibraryMatches,
+                    // Without a limit the providers stop at 100.
+                    Limit = MaxLibraryMatches,
                 },
                 ctx.HttpContext.RequestAborted
             )
             .ConfigureAwait(false);
-        if (hits.Count == 0)
-            return 0;
+        return hits.ToDictionary(h => h.ItemId, h => h.Score);
+    }
 
-        // Counted by the query Jellyfin's search lists with. GetCount is another one: it goes
-        // past the listing filters, so it counted the unreleased titles a list never shows, and a
-        // cut page reported more than the page that held the end of the list ("day": 46 on the
-        // first page of 10, 44 on the second).
-        return libraryManager
-            .GetItemsResult(
-                new InternalItemsQuery(userManager.GetUserById(userId))
-                {
-                    ItemIds = hits.Select(h => h.ItemId).ToArray(),
-                    ExcludeItemIds = [.. covered],
-                    IncludeItemTypes = include,
-                    ExcludeItemTypes = exclude,
-                    MediaTypes = mediaTypes,
-                    ParentId = parentId ?? Guid.Empty,
-                    Recursive = true,
-                    // The count alone, no rows.
-                    Limit = 0,
-                }
-            )
-            .TotalRecordCount;
+    /// <summary>
+    /// Of these items, the titles that are streamed: Gelato's and other plugins' channel items.
+    /// Asked of the database, none loaded.
+    /// </summary>
+    private async Task<HashSet<Guid>> StreamTitlesAsync(List<Guid> ids, CancellationToken ct)
+    {
+        var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        await using (db.ConfigureAwait(false))
+        {
+            var found = await db
+                .BaseItems.AsNoTracking()
+                .Where(b =>
+                    ids.Contains(b.Id)
+                    && (
+                        (b.Path != null && b.Path.StartsWith("gelato://"))
+                        || (b.ChannelId != null && b.ChannelId != Guid.Empty)
+                    )
+                )
+                .Select(b => b.Id)
+                .ToListAsync(ct)
+                .ConfigureAwait(false);
+            return [.. found];
+        }
+    }
+
+    /// <summary>One entry of the answer; a library item without a DTO is loaded for its page.</summary>
+    private sealed record Result(Guid Id, BaseItemDto? Dto);
+
+    /// <summary>
+    /// The whole list with <see cref="PluginConfiguration.SearchFilesFirst"/>: what the library
+    /// holds as files, in the listing's order; titles the library holds that only the addon
+    /// matched; the addon's other results; and titles opened from an earlier search that the addon
+    /// did not answer with this time.
+    /// </summary>
+    private async Task<List<Result>> OrderFilesFirstAsync(
+        IReadOnlyList<Guid> listed,
+        List<BaseItemDto> dtos,
+        HashSet<Guid> covered,
+        CancellationToken ct
+    )
+    {
+        // Served by Gelato. Not told by the Stremio id: a matched local file carries one too.
+        var streamed = await StreamTitlesAsync([.. listed.Union(covered)], ct);
+        var owned = dtos.Where(d => covered.Contains(d.Id) && !streamed.Contains(d.Id))
+            .ToDictionary(d => d.Id);
+        var answered = dtos.Select(d => d.Id).ToHashSet();
+        var files = listed.Where(id => !streamed.Contains(id)).ToList();
+        var fileIds = files.ToHashSet();
+        return
+        [
+            .. files.Select(id => new Result(id, owned.GetValueOrDefault(id))),
+            .. owned.Values.Where(d => !fileIds.Contains(d.Id)).Select(d => new Result(d.Id, d)),
+            .. dtos.Where(d => !owned.ContainsKey(d.Id)).Select(d => new Result(d.Id, d)),
+            .. listed
+                .Where(id => streamed.Contains(id) && !answered.Contains(id))
+                .Select(id => new Result(id, null)),
+        ];
+    }
+
+    /// <summary>The page's DTOs: the ones there are, and those of the library items beside them.</summary>
+    private BaseItemDto[] BuildPage(IReadOnlyList<Result> page, DtoOptions options, User? user)
+    {
+        var items = libraryManager.LoadByIds([
+            .. page.Where(r => r.Dto is null).Select(r => r.Id),
+        ]);
+        var built = dtoService.GetBaseItemDtos(items, options, user).ToDictionary(d => d.Id);
+        return
+        [
+            .. page.Select(r => r.Dto ?? built.GetValueOrDefault(r.Id))
+                .Where(d => d is not null)
+                .Select(d => d!),
+        ];
+    }
+
+    // A library item is answered with its user data: what the grid draws a watched tick and a
+    // resume bar from. It carries the fields the client asked for, as Jellyfin's own search does:
+    // all of them cost a series its season and episode counts and a movie its cast and streams,
+    // per result, for a grid that shows a poster and a title.
+    private static DtoOptions LibraryItemOptions(ActionExecutingContext ctx)
+    {
+        ctx.TryGetActionArgument<ItemFields[]>("fields", out var fields, []);
+        ctx.TryGetActionArgument("enableImages", out var images, true);
+        ctx.TryGetActionArgument("enableUserData", out var userData, true);
+        var options = new DtoOptions(false)
+        {
+            Fields = fields,
+            EnableImages = images,
+            EnableUserData = userData,
+        };
+        if (ctx.TryGetActionArgument<int>("imageTypeLimit", out var imageLimit))
+            options.ImageTypeLimit = imageLimit;
+        if (
+            ctx.TryGetActionArgument<ImageType[]>("enableImageTypes", out var imageTypes, [])
+            && imageTypes.Length > 0
+        )
+            options.ImageTypes = imageTypes;
+        return options;
     }
 
     /// <summary>
@@ -318,7 +415,7 @@ public class SearchActionFilter(
         }
 
         if (
-            userManager.GetUserById(userId) is { } user
+            FindUser(userId) is { } user
             && libraryManager.GetItemById(scope) is { } scoped
             && !scoped.IsVisibleStandalone(user)
         )
@@ -533,7 +630,7 @@ public class SearchActionFilter(
 
         // What the user's parental control hides in the library it hides here too: a title above
         // the user's maximum rating was offered, and opening it put it into the library.
-        if (userManager.GetUserById(userId) is { } user && ParentalRatings.Restricts(user))
+        if (FindUser(userId) is { } user && ParentalRatings.Restricts(user))
         {
             var allowed = (
                 await parental
@@ -611,7 +708,7 @@ public class SearchActionFilter(
     private async Task<(List<BaseItemDto> Dtos, HashSet<Guid> Covered)> ConvertMetasToDtos(
         List<StremioMeta> metas,
         Guid userId,
-        ItemFields[] fields,
+        DtoOptions libraryOptions,
         Guid scope,
         Dictionary<BaseItemKind, Folder> folders,
         CancellationToken ct
@@ -626,25 +723,15 @@ public class SearchActionFilter(
             EnableUserData = false,
         };
 
-        // The library's own item is answered with its user data: what the grid draws a watched
-        // tick and a resume bar from. A stand-in has none to read — the id is a title the library
-        // does not hold — which is why the results the addon answers for alone keep it off.
-        // It carries the fields the client asked for, as Jellyfin's own search does: all of them
-        // cost a series its season and episode counts and a movie its cast and streams, per
-        // result, for a grid that shows a poster and a title.
-        var libraryOptions = new DtoOptions(false)
-        {
-            Fields = fields,
-            EnableImages = true,
-            EnableUserData = true,
-        };
+        // A stand-in has no user data to read — the id is a title the library does not hold —
+        // which is why the results the addon answers for alone keep it off.
         var unknownOptions = new DtoOptions(false)
         {
             Fields = UnknownItemFields,
             EnableImages = true,
             EnableUserData = false,
         };
-        var user = userManager.GetUserById(userId);
+        var user = FindUser(userId);
 
         var results = metas
             .Select(meta => (Meta: meta, Item: manager.IntoBaseItem(meta)))
@@ -888,6 +975,7 @@ public class SearchActionFilter(
         return libraryItems
             .Where(item =>
                 item.GetBaseItemKind() == kind
+                && !item.IsChannelItem()
                 && !(item is Video video && video.IsStremioNonPrimary())
                 && candidate.ProviderIds.Any(id =>
                     string.Equals(

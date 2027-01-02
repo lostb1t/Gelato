@@ -31,15 +31,18 @@ namespace Gelato.Providers
         private readonly ILibraryManager _library;
         private readonly ILocalizationManager _localization;
         private readonly GelatoCache _cache;
+        private readonly Timings _timings;
 
         public SubtitleProvider(
             IHttpClientFactory http,
             ILogger<SubtitleProvider> log,
             ILibraryManager library,
             ILocalizationManager localization,
-            GelatoCache cache
+            GelatoCache cache,
+            Timings timings
         )
         {
+            _timings = timings;
             _cache = cache;
             _http = http;
             _log = log;
@@ -58,9 +61,11 @@ namespace Gelato.Providers
         /// subtitle entry are stored so <see cref="GetSubtitles"/> can serve them without a
         /// second network round-trip.
         /// </summary>
+        /// <param name="waited">Whether somebody waits for the list.</param>
         public async Task<IReadOnlyList<StremioSubtitle>> GetSubtitlesAsync(
             string id,
             StremioMediaType mediaType,
+            bool waited,
             CancellationToken ct,
             SubtitleExtras? extras = null
         )
@@ -79,7 +84,18 @@ namespace Gelato.Providers
             _log.LogDebug("Subtitle list cache MISS key={Key}", listKey);
 
             var cfg = GelatoPlugin.Instance!.GetConfig(Guid.Empty);
-            var subs = await cfg.Stremio!.GetSubtitlesAsync(id, mediaType, extras).ConfigureAwait(false);
+            var timing = _timings.Start(TimedOperation.Subtitles, waited);
+            List<StremioSubtitle> subs;
+            try
+            {
+                subs = await cfg.Stremio!.GetSubtitlesAsync(id, mediaType, extras).ConfigureAwait(false);
+                timing.Done();
+            }
+            catch (Exception ex)
+            {
+                timing.Failed(ex);
+                throw;
+            }
 
             _cache.Set(GelatoCache.Subtitles, listKey, (IReadOnlyList<StremioSubtitle>)subs);
 
@@ -125,7 +141,7 @@ namespace Gelato.Providers
                     );
                 }
 
-                subs = await GetSubtitlesAsync(stremioId, mediaType, cancellationToken, extras)
+                subs = await GetSubtitlesAsync(stremioId, mediaType, !request.IsAutomated, cancellationToken, extras)
                     .ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -252,7 +268,7 @@ namespace Gelato.Providers
                 : Path.GetFileName(mediaPath);
         }
 
-        private static StremioMediaType MediaType(SubtitleSearchRequest request) =>
+        internal static StremioMediaType MediaType(SubtitleSearchRequest request) =>
             request.ContentType == VideoContentType.Episode
                 ? StremioMediaType.Series
                 : StremioMediaType.Movie;
@@ -302,6 +318,8 @@ namespace Gelato.Providers
                 throw new IOException($"Failed to download subtitles: {resp.StatusCode}");
             }
 
+            // No subtitle is that large: an endless answer would fill the memory.
+            await resp.Content.LoadIntoBufferAsync(32 * 1024 * 1024, cancellationToken);
             var ms = new MemoryStream();
             await (await resp.Content.ReadAsStreamAsync(cancellationToken)).CopyToAsync(
                 ms,

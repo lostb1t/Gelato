@@ -138,42 +138,48 @@ public sealed class PreProbeNextEpisodeService(
     {
         var played = e.Item;
         var mediaSourceId = e.MediaSourceId;
-        _ = Task.Run(async () =>
+
+        // Not in the request's context: the playback report is answered while this runs, and the
+        // queries below would read a request that ASP.NET is finishing.
+        using (ExecutionContext.SuppressFlow())
         {
-            try
+            _ = Task.Run(async () =>
             {
-                if (FindNext(episode) is not { } next)
-                    return;
-
-                foreach (var user in users)
+                try
                 {
-                    // Not while the user plays the next episode elsewhere: its stream would
-                    // change under that playback.
-                    if (
-                        !sessionManager.Sessions.Any(s =>
-                            s.UserId == user.Id && s.NowPlayingItem?.Id == next.Id
-                        )
-                    )
+                    if (FindNext(episode) is not { } next)
+                        return;
+
+                    foreach (var user in users)
                     {
-                        decorator.FollowBingeGroup(played, mediaSourceId, next, user);
+                        // Not while the user plays the next episode elsewhere: its stream would
+                        // change under that playback.
+                        if (
+                            !sessionManager.Sessions.Any(s =>
+                                s.UserId == user.Id && s.NowPlayingItem?.Id == next.Id
+                            )
+                        )
+                        {
+                            decorator.FollowBingeGroup(played, mediaSourceId, next, user);
+                        }
+
+                        if (!preProbe)
+                            continue;
+
+                        log.LogDebug(
+                            "Pre-probing {Next} while {Episode} is nearing its end",
+                            next.Id,
+                            episode.Id
+                        );
+                        await decorator.PreProbeDefaultAsync(next, user).ConfigureAwait(false);
                     }
-
-                    if (!preProbe)
-                        continue;
-
-                    log.LogDebug(
-                        "Pre-probing {Next} while {Episode} is nearing its end",
-                        next.Id,
-                        episode.Id
-                    );
-                    await decorator.PreProbeDefaultAsync(next, user).ConfigureAwait(false);
                 }
-            }
-            catch (Exception ex)
-            {
-                log.LogWarning(ex, "Preparing the episode after {Id} failed", episode.Id);
-            }
-        });
+                catch (Exception ex)
+                {
+                    log.LogWarning(ex, "Preparing the episode after {Id} failed", episode.Id);
+                }
+            });
+        }
     }
 
     private Episode? FindNext(Episode episode)
@@ -181,8 +187,9 @@ public sealed class PreProbeNextEpisodeService(
         if (episode.SeriesId == Guid.Empty)
             return null;
 
-        return libraryManager
-            .GetItemList(
+        // Ids first: a series with many versions per episode takes gigabytes to load whole.
+        var next = libraryManager
+            .GetItemIds(
                 new InternalItemsQuery
                 {
                     AncestorIds = [episode.SeriesId],
@@ -195,9 +202,10 @@ public sealed class PreProbeNextEpisodeService(
                     ],
                 }
             )
-            .OfType<Episode>()
-            .SkipWhile(e => e.Id != episode.Id)
+            .SkipWhile(id => id != episode.Id)
             .Skip(1)
-            .FirstOrDefault();
+            .Take(1)
+            .ToList();
+        return libraryManager.LoadByIds(next).OfType<Episode>().FirstOrDefault();
     }
 }

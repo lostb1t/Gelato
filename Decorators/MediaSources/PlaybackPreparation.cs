@@ -4,6 +4,7 @@ using Gelato.Services;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Extensions;
+using MediaBrowser.Common.Extensions;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dto;
@@ -49,6 +50,22 @@ internal sealed class PlaybackPreparation(
 
     private static bool PreparedExpired(Task<DateTime> done, DateTime now) =>
         done.IsCompletedSuccessfully && done.Result + PreparedTtl <= now;
+
+    /// <summary>
+    /// Has the streaming requests that follow prepare their source anew when it is this one: a
+    /// playback that moved on from it within <see cref="PreparedTtl"/> got it again.
+    /// </summary>
+    internal void ForgetPrepared(string key)
+    {
+        foreach (var entry in _prepared)
+        {
+            if (
+                entry.Value.Sources is { IsCompletedSuccessfully: true, Result: var sources }
+                && sources.Any(s => PreProbes.PreProbeKey(s) == key)
+            )
+                _prepared.TryRemove(entry);
+        }
+    }
 
     /// <remarks>
     /// Starting a playback asks for its source several times within a second: PlaybackInfo, then
@@ -176,8 +193,12 @@ internal sealed class PlaybackPreparation(
                 .ConfigureAwait(false);
         }
 
+        // What a player waits for; the requests that follow PlaybackInfo carry none.
+        var timing = preProbe ? null : _http.ReadRequest(Timing.Of, null);
         var manager = _manager.Value;
-        var sources = decorator.GetStaticMediaSources(item, enablePathSubstitution, user);
+        IReadOnlyList<MediaSourceInfo> sources;
+        using (timing?.In(TimedPhase.Streams))
+            sources = decorator.GetStaticMediaSources(item, enablePathSubstitution, user);
 
         requestedSourceId ??= _http.ReadRequest(
             ctx => ctx.Items.TryGetValue("MediaSourceId", out var idObj) ? idObj as string : null,
@@ -320,18 +341,23 @@ internal sealed class PlaybackPreparation(
         // A pre-probe of this source is under way: its result is what plays, not a second probe.
         if (!preProbe && decorator.PreProbes.Running.TryGetValue(PreProbes.PreProbeKey(selected), out var running))
         {
-            await running.WaitAsync(ct).ConfigureAwait(false);
+            using (timing?.In(TimedPhase.Probe))
+                await running.WaitAsync(ct).ConfigureAwait(false);
             sources = decorator.GetStaticMediaSources(
                 owner.IsPrimaryVersion() ? owner : item,
                 enablePathSubstitution,
                 user
             );
             selected = Select(sources) ?? selected;
+
+            // It found the stream dead: chosen again, as a playback that comes later would.
+            if (canMoveOn && decorator.Failover.DeadRecently(PreProbes.PreProbeKey(selected)))
+                return await PlayNextAsync().ConfigureAwait(false);
         }
 
         // RemuxDB's media info plays as it is and is probed afterwards, unless it lacks what the
         // playback decides on.
-        // A title without streams plays its placeholder, whose gelato:// path Jellyfin's probe
+        // A title without streams has only its placeholder, whose gelato:// path Jellyfin's probe
         // refuses: probing it only cost the click, twice.
         var fromRemuxDb = owner.GelatoData<string>("mediaInfo") == RemuxDbService.SourceRemuxDb;
         // A stream not cached on its debrid service is probed at each playback's PlaybackInfo,
@@ -344,34 +370,77 @@ internal sealed class PlaybackPreparation(
                 || (fromRemuxDb && RemuxDbMapper.LacksPlaybackInfo(selected.MediaStreams))
             )
             && !(
-                uncached
+                !preProbe
                 && !_http.ReadRequest(ctx => ctx.IsPlaybackInfoAction(), false)
-                && decorator.Probe.ProbedUncachedRecently(owner.Id)
+                && (
+                    uncached
+                        ? decorator.Probe.ProbedUncachedRecently(owner.Id)
+                        // Nor is the probe of a cached stream that answered with a clip.
+                        : VersionOrder.ServedClipLately(owner)
+                )
             );
 
         // A pre-probe that starts while this playback probes sees it and stays out.
         var probeKey = PreProbes.PreProbeKey(selected);
         using var claim = needsProbe && !preProbe ? decorator.PreProbes.ClaimProbe(probeKey) : null;
+
+        // Another playback started to probe the source since the look above: what it finds may be
+        // all this one needs.
+        if (
+            needsProbe
+            && !preProbe
+            && claim is null
+            && decorator.PreProbes.Running.TryGetValue(probeKey, out var probing)
+        )
+        {
+            using (timing?.In(TimedPhase.Probe))
+                await probing.WaitAsync(ct).ConfigureAwait(false);
+            return await GetPlaybackMediaSourcesCore(
+                    item,
+                    user,
+                    allowMediaProbe,
+                    enablePathSubstitution,
+                    requestedSourceId,
+                    false,
+                    ct
+                )
+                .ConfigureAwait(false);
+        }
+
         if (needsProbe)
         {
             var libraryOptions = _libraryManager.GetLibraryOptions(owner);
-            var remuxDbStreams = fromRemuxDb ? remuxDb.GetStreams(owner.Id) : null;
+            var remuxDbDetails = remuxDb.GetRemuxDbDetails(owner);
 
             var segmentTask = segmentLookups.IsDue(owner, libraryOptions)
                 ? decorator.Segments.RunSegmentProvidersAsync(owner, libraryOptions, ct)
                 : Task.CompletedTask;
-            var metadataTask = decorator.Probe.ProbeStreamAsync((Video)owner, selected.Path, ct);
+            var metadataTask = decorator.Probe.ProbeStreamAsync((Video)owner, selected.Path, !preProbe, ct);
             //  var subtitleTask = DownloadSubtitles((Video)owner, ct);
 
-            await Task.WhenAll(metadataTask, segmentTask).ConfigureAwait(false);
+            using (timing?.In(TimedPhase.Probe))
+                await Task.WhenAll(metadataTask, segmentTask).ConfigureAwait(false);
+            var answered = await metadataTask.ConfigureAwait(false);
 
             // The debrid service's clip: its runtime and tracks are not saved on the row, so the
             // row is neither listed as a clip nor kept with the clip's details once the file is
             // there. The tracks Jellyfin's probe wrote serve this playback; the next sync drops
             // them (RemuxDbService.ApplyCached).
+            // A cached link that answered with the clip where RemuxDB knows the file: the answer to
+            // this request goes by the clip, and the row gets RemuxDB's details back below.
+            var keepsDetails =
+                !uncached
+                && answered
+                && remuxDbDetails is not null
+                && owner is Video probedVideo
+                && remuxDb.FoundClip(probedVideo);
             if (uncached)
             {
                 decorator.Probe.MarkProbedUncached(owner.Id);
+            }
+            else if (keepsDetails)
+            {
+                RemuxDbService.MarkServedClip((Video)owner);
             }
             else
             {
@@ -382,13 +451,15 @@ internal sealed class PlaybackPreparation(
                         if (
                             owner is Video probedRow
                             && probedRow.IsStreamRow()
-                            && !remuxDb.OnProbed(probedRow, libraryOptions)
-                            && remuxDbStreams is not null
+                            && !(answered && remuxDb.OnProbed(probedRow, libraryOptions))
+                            && remuxDbDetails is not null
                         )
                         {
                             // A dead link: keep RemuxDB's, and try again on the next playback.
-                            remuxDb.RestoreStreams(owner.Id, remuxDbStreams);
+                            remuxDb.Restore(probedRow, remuxDbDetails);
                         }
+
+                        return true;
                     },
                     ct
                 )
@@ -396,10 +467,28 @@ internal sealed class PlaybackPreparation(
             }
 
             // The probe saved the file's chapters, which the lookup before it could not see.
-            if (SegmentLookups.UsesChapters(owner))
-                await decorator.Segments.RunSegmentsAsync(owner, ct).ConfigureAwait(false);
+            if (!keepsDetails && SegmentLookups.UsesChapters(owner))
+            {
+                using (timing?.In(TimedPhase.Segments))
+                    await decorator.Segments.RunSegmentsAsync(owner, ct).ConfigureAwait(false);
+            }
 
             var refreshed = decorator.GetStaticMediaSources(item, enablePathSubstitution, user);
+            if (keepsDetails)
+            {
+                // Not on the request's token: the row would be left with the clip's tracks.
+                await decorator.Probe.SaveProbedAsync(
+                    owner,
+                    () =>
+                    {
+                        remuxDb.RestoreOverClip((Video)owner, remuxDbDetails!);
+                        return true;
+                    },
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+            }
+
             selected = Select(refreshed);
             sources = refreshed;
 
@@ -412,9 +501,10 @@ internal sealed class PlaybackPreparation(
             if (preProbe && (probed is null || NeedsProbe(probed, owner)))
                 decorator.PreProbes.MarkPreProbeFailed(probeKey);
 
-            // No video at all: a dead stream, which a playback that may moves on from. One that
-            // is only short (a clip) plays.
-            if ((preProbe || canMoveOn) && (probed is null || !HasVideo(probed)))
+            // Not readable, or no video at all: a dead stream, which a playback that may moves on
+            // from. RemuxDB's tracks are on the row all the same. One that is only short (a clip)
+            // plays.
+            if ((preProbe || canMoveOn) && (!answered || probed is null || !HasVideo(probed)))
             {
                 decorator.Failover.MarkDead(probeKey);
                 if (canMoveOn)
@@ -424,16 +514,10 @@ internal sealed class PlaybackPreparation(
                         "A stream of {Item} did not start: its probe found no video",
                         item.Name
                     );
-                    return await GetPlaybackMediaSourcesCore(
-                            item,
-                            user,
-                            allowMediaProbe,
-                            enablePathSubstitution,
-                            requestedSourceId,
-                            false,
-                            ct
-                        )
-                        .ConfigureAwait(false);
+                    // Its probe is over. With no other stream left the playback comes back to
+                    // this one, and would wait for its own claim for good.
+                    claim?.Dispose();
+                    return await PlayNextAsync().ConfigureAwait(false);
                 }
             }
 
@@ -448,6 +532,8 @@ internal sealed class PlaybackPreparation(
                 && NeedsProbe(selected, ResolveOwnerFor(selected, item))
             )
             {
+                // As above: the playback may come back to the stream just probed.
+                claim?.Dispose();
                 return await GetPlaybackMediaSourcesCore(
                         item,
                         user,
@@ -467,9 +553,26 @@ internal sealed class PlaybackPreparation(
         {
             // Also a row probed before: one IntroDB had nothing for is looked up again after a
             // while, and one whose chapters were never read gets their segments.
-            await decorator.Segments.EnsureSegmentsAsync(owner, ct).ConfigureAwait(false);
+            using (timing?.In(TimedPhase.Segments))
+                await decorator.Segments.EnsureSegmentsAsync(owner, ct).ConfigureAwait(false);
             if (fromRemuxDb && !preProbe)
                 decorator.Probe.ProbeLater(owner.Id);
+        }
+
+        // No stream: the addon has none for the title, failed, or was never asked. Jellyfin answers
+        // an empty PlaybackInfo with NoCompatibleStream, which clients show; the placeholder sent
+        // them to a transcode, and ffmpeg cannot open its gelato:// path. The stream routes, the
+        // ones that ask without allowing a probe, get there without a PlaybackInfo too: a 404, as
+        // they take the first source of the list unseen. Thrown, it is not kept in _prepared
+        // either, so a stream found right after plays.
+        var playbackInfo =
+            !preProbe && _http.ReadRequest(ctx => ctx.IsPlaybackInfoAction(), false);
+        if (!preProbe && PreProbes.IsPlaceholder(selected))
+        {
+            if (playbackInfo)
+                return [];
+            if (!allowMediaProbe)
+                throw new ResourceNotFoundException($"No stream for {item.Name}");
         }
 
         if (!uncached && item.RunTimeTicks is null && selected.RunTimeTicks is not null)
@@ -484,11 +587,13 @@ internal sealed class PlaybackPreparation(
         // Stub path after probing is done so the real URL is never sent to clients.
         // Force File protocol so clients proxy through Jellyfin instead of direct-playing.
         // Both playback info actions, not the POST alone: native clients use the GET.
-        var playbackInfo =
-            !preProbe && _http.ReadRequest(ctx => ctx.IsPlaybackInfoAction(), false);
         if (playbackInfo)
         {
             selected.Stub();
+        }
+        else if (!preProbe && AnalysesQuickly(selected))
+        {
+            selected.AnalyzeDurationMs = 1000;
         }
 
         // A client that named no version picks among the ones the answer offers: JellyCon's and
@@ -499,7 +604,6 @@ internal sealed class PlaybackPreparation(
         if (
             playbackInfo
             && !named
-            && !PreProbes.IsPlaceholder(selected)
             && Guid.TryParse(selected.Id, out var defaultId)
             && defaultId == item.Id
         )
@@ -526,6 +630,22 @@ internal sealed class PlaybackPreparation(
             return s is null || preProbe ? s : decorator.Failover.FailedOver(list, s);
         }
 
+        // Once more from the start: FailOver passes over the stream marked dead since.
+        async Task<IReadOnlyList<MediaSourceInfo>> PlayNextAsync()
+        {
+            using (timing?.In(TimedPhase.NextStream))
+                return await GetPlaybackMediaSourcesCore(
+                        item,
+                        user,
+                        allowMediaProbe,
+                        enablePathSubstitution,
+                        requestedSourceId,
+                        false,
+                        ct
+                    )
+                    .ConfigureAwait(false);
+        }
+
         // Gelato's sources name their item in the ETag (the first stream carries the movie's id).
         // Jellyfin's own, like a file merged in as a version, use the item's id.
         BaseItem ResolveOwnerFor(MediaSourceInfo s, BaseItem fallback) =>
@@ -533,6 +653,20 @@ internal sealed class PlaybackPreparation(
             ?? (Guid.TryParse(s.Id, out var id) ? _libraryManager.GetItemById(id) : null)
             ?? fallback;
     }
+
+    /// <summary>
+    /// Whether ffmpeg may start playing the source after a second of analysis.
+    /// </summary>
+    /// <remarks>
+    /// Jellyfin starts ffmpeg anew at every start and every big jump, and it reads the file's
+    /// beginning before it goes to the spot: 5 seconds of it with Gelato's default, which is 40 MB
+    /// of a 65 Mbit/s file. The header of these files lists their tracks. Others (TS) have to be
+    /// searched for them, and a length somebody set themselves stays.
+    /// </remarks>
+    private static bool AnalysesQuickly(MediaSourceInfo s) =>
+        StreamProbe.AnalysesByDefault
+        && HasVideo(s)
+        && s.Container?.Split(',').Any(c => c is "mkv" or "webm" or "mp4") == true;
 
     internal static bool HasVideo(MediaSourceInfo s) =>
         s.MediaStreams?.Any(ms => ms.Type == MediaStreamType.Video) ?? false;

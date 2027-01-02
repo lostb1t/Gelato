@@ -18,7 +18,8 @@ public sealed class DtoServiceDecorator(
     IHttpContextAccessor http,
     ILibraryManager libraryManager,
     IUserDataManager userDataManager,
-    ItemIdLookup idLookup
+    ItemIdLookup idLookup,
+    FirstVersionChapters chapters
 ) : IDtoService
 {
     private readonly Lazy<GelatoManager> _manager = manager;
@@ -51,9 +52,17 @@ public sealed class DtoServiceDecorator(
             CountSources([dto], [item], user);
         }
 
-        Patch(dto, item, _http.ReadRequest(ctx => ctx.IsApiListing(), false), user);
+        if (options.ContainsField(ItemFields.Chapters))
+        {
+            chapters.Fill([(dto, item)], user);
+        }
+
+        Patch(dto, item, _http.ReadRequest(ctx => ctx.IsApiListing(), false), user, CollectionFolders());
         return dto;
     }
+
+    // Read when the first remote title asks for it, and once for a whole list.
+    private Lazy<List<Folder>> CollectionFolders() => new(() => _manager.Value.GetCollectionFolders());
 
     /// <summary>
     /// A stream row is a version of its movie/episode, and clients show it as the page item when it
@@ -252,10 +261,11 @@ public sealed class DtoServiceDecorator(
         bool skipVisibilityCheck = false
     )
     {
-        // im going to hell for this
-        var item = items.FirstOrDefault();
-
-        if (item != null && item.GetBaseItemKind() == BaseItemKind.BoxSet)
+        // A collection's user data is counted from its movies, which makes a list of collections
+        // slow. Only in such a list: beside a collection in a mixed one (favourites, a search)
+        // the movies keep their watched ticks and resume bars.
+        var userData = options.EnableUserData;
+        if (items.Count > 0 && items.All(i => i.GetBaseItemKind() == BaseItemKind.BoxSet))
         {
             options.EnableUserData = false;
         }
@@ -269,12 +279,9 @@ public sealed class DtoServiceDecorator(
         finally
         {
             options.Fields = counted ?? options.Fields;
+            options.EnableUserData = userData;
         }
 
-        foreach (var itemDto in list)
-        {
-            Patch(itemDto, item, true, user);
-        }
         // By id: the inner service leaves out items the user may not see, so the DTOs do not line
         // up with the items by position.
         var byId = new Dictionary<Guid, BaseItem>();
@@ -282,9 +289,12 @@ public sealed class DtoServiceDecorator(
         {
             byId.TryAdd(candidate.Id, candidate);
         }
+        var folders = CollectionFolders();
         foreach (var itemDto in list)
         {
-            if (!byId.TryGetValue(itemDto.Id, out var source))
+            byId.TryGetValue(itemDto.Id, out var source);
+            Patch(itemDto, source, true, user, folders);
+            if (source is null)
                 continue;
 
             AddPrimaryVersionFields(itemDto, source, options, user);
@@ -293,6 +303,14 @@ public sealed class DtoServiceDecorator(
         if (counted is not null)
         {
             CountSources(list, byId, user);
+        }
+
+        if (options.ContainsField(ItemFields.Chapters))
+        {
+            chapters.Fill(
+                [.. list.Where(d => byId.ContainsKey(d.Id)).Select(d => (d, byId[d.Id]))],
+                user
+            );
         }
 
         return list;
@@ -306,11 +324,17 @@ public sealed class DtoServiceDecorator(
     )
     {
         var dto = inner.GetItemByNameDto(item, options, taggedItems, user);
-        Patch(dto, item, _http.ReadRequest(ctx => ctx.IsApiListing(), false), user);
+        Patch(dto, item, _http.ReadRequest(ctx => ctx.IsApiListing(), false), user, CollectionFolders());
         return dto;
     }
 
-    private void Patch(BaseItemDto dto, BaseItem? item, bool isList, User? user)
+    private void Patch(
+        BaseItemDto dto,
+        BaseItem? item,
+        bool isList,
+        User? user,
+        Lazy<List<Folder>> folders
+    )
     {
         // Gelato's own mark for a title opened from search (PendingTagFilter keeps it in the item).
         if (
@@ -322,8 +346,12 @@ public sealed class DtoServiceDecorator(
                 .. tags.Where(t => t != PendingSearchTitles.Tag && !PrivateSearchTitles.IsMark(t)),
             ];
 
-        var manager = _manager.Value;
-        if (item is not null && user is not null && dto.IsRemoteTitle() && manager.CanDelete(item, user))
+        if (
+            item is not null
+            && user is not null
+            && dto.IsRemoteTitle()
+            && item.IsAuthorizedToDelete(user, folders.Value)
+        )
         {
             dto.CanDelete = true;
         }

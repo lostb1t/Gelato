@@ -64,6 +64,15 @@ An approved request adds the movie or series to your library, and Seerr marks it
 ## Notes
 
 - Gelato supports only **AIOStreams**.
+- **Torrent streams** (without a debrid service) play when **Streaming server URL** on the **Playback** tab points at a Stremio streaming server. The server downloads the torrent while it plays and shares it with other peers. Empty, Gelato skips torrent streams.
+
+### Scrubbing previews
+
+Streams show preview pictures while you drag along the playback bar, in every client that supports Jellyfin's trickplay images. Turn on **Enable trickplay image extraction** in the settings of the libraries Gelato uses; nothing has to be generated first. Gelato downloads the few hundred kilobytes around the spot you're at and keeps the picture for the next time, until the stream or the title is gone.
+
+- With **Make all scrubbing previews while a stream plays** on the **Playback** tab, Gelato also makes the ones nobody has asked for yet, so the next person has them all. That downloads up to about 700 MB more for a 4K movie, so it's off by default.
+- A few files get no previews: ones without an index.
+- Previews are extra downloads from your debrid service, and a service may stop answering an address that asks too much of it. Gelato uses at most two connections per server and stops for half an hour when one doesn't answer.
 
 ### RemuxDB
 
@@ -84,7 +93,7 @@ Gelato uses RemuxDB, a shared database of stream media info (audio, subtitles, q
 - Debridio TMDB and Debridio TVDB cause problems. I suggest the regular TMDB addon.
 - To clear the stream cache, save Gelato's settings: the next visit of a title asks the addon for its streams again.
 - A catalog can import into a library of its own, for example an Anime or Documentaries library: use the **Library** column on the **Catalogs** tab. Pick a library you have and save, and Gelato adds a folder of its own to it. For a new one, pick **New library**: Gelato creates the folder, and you add a library with it in Jellyfin (Jellyfin needs a folder for a new library). At the next import, new titles go there, and the titles the catalog imported before move there with their watch state. A title that 2 catalogs list stays with the one that imported it first. A movies library takes only the catalog's movies, and a shows library only its series; the rest goes to the default library. Set the catalog back to **Default** to move its titles back. A search inside such a library also asks the addon, and a result you open from it goes into that library.
-- Opening a search result adds it to your library. With **Keep opened search results out of the library until played** on (on the **Search** tab), it stays out of the library, the home screen rows, and the counts until someone plays it, marks it as a favorite, likes it (a watchlist), or adds it to a collection or playlist. Search still finds it. If nobody does within 5 days, Gelato removes it again.
+- Opening a search result adds it to your library. Set **Add opened search results to the library** (on the **Search** tab) to **When played**, and it stays out of the library, the home screen rows, and the counts until someone plays it, marks it as a favorite, likes it (a watchlist), or adds it to a collection or playlist. Search still finds it. If nobody does within 5 days, Gelato removes it again. With **When they have streams**, a movie is also added as soon as your addon lists a stream for it, which Gelato checks when you open its page; a series is added right away.
 
 ### ❤️ Support the Project
 

@@ -23,7 +23,8 @@ public class CatalogImportService(
     ILibraryManager libraryManager,
     IFileSystem fileSystem,
     PendingSearchTitles pendingTitles,
-    PrivateSearchTitles privateTitles
+    PrivateSearchTitles privateTitles,
+    Timings timings
 )
 {
     private static readonly SemaphoreSlim _collectionLock = new(1, 1);
@@ -170,7 +171,7 @@ public class CatalogImportService(
 
         var maxItems = catalogCfg.GetMaxItems(cfg.CatalogMaxItems);
 
-        var stopwatch = Stopwatch.StartNew();
+        var timing = timings.Start(TimedOperation.CatalogImport, waited: false);
         var outcome = "failed";
         logger.LogInformation(
             "Starting import for catalog {Name} ({Id}) - Limit: {Limit}",
@@ -199,6 +200,7 @@ public class CatalogImportService(
                 var page = await stremio
                     .GetCatalogMetasAsync(catalogId, type, search: null, skip: skip)
                     .ConfigureAwait(false);
+                timing.Mark(TimedPhase.Addon);
 
                 if (page.Count == 0)
                 {
@@ -307,6 +309,7 @@ public class CatalogImportService(
                     )
                     .ConfigureAwait(false);
 
+                timing.Mark(TimedPhase.Import);
                 skip += page.Count;
             }
 
@@ -346,10 +349,13 @@ public class CatalogImportService(
                 skipped,
                 failed
             );
+            timing.Mark(TimedPhase.Move);
+            timing.Done();
             outcome = "completed";
         }
         catch (OperationCanceledException ex)
         {
+            timing.Failed(ex, ct);
             outcome = "aborted";
             logger.LogWarning(
                 ex,
@@ -359,6 +365,7 @@ public class CatalogImportService(
         }
         catch (Exception ex)
         {
+            timing.Failed(ex);
             outcome = "failed";
             logger.LogError(
                 ex,
@@ -368,15 +375,12 @@ public class CatalogImportService(
             );
         }
 
-        stopwatch.Stop();
         progress?.Report(100);
         logger.LogInformation(
-            "Catalog {catalog} sync {Outcome} after {Minutes}m {Seconds}s ({TotalSeconds:F2}s total)",
+            "Catalog {catalog} sync {Outcome} after {Ms} ms",
             catalogCfg.Name,
             outcome,
-            (int)stopwatch.Elapsed.TotalMinutes,
-            stopwatch.Elapsed.Seconds,
-            stopwatch.Elapsed.TotalSeconds
+            timing.ElapsedMilliseconds
         );
     }
 
@@ -508,6 +512,7 @@ public class CatalogImportService(
                     new InternalItemsQuery
                     {
                         IncludeItemTypes = [BaseItemKind.BoxSet],
+                        OrderBy = LibraryLoads.SeparateQueries,
                         CollapseBoxSetItems = false,
                         Recursive = true,
                     }

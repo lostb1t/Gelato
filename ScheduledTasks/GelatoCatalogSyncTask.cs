@@ -14,7 +14,14 @@ public sealed class GelatoCatalogItemsSyncTask(
     public string Description => "Imports items from enabled Stremio catalogs into Jellyfin.";
     public string Category => "Gelato";
 
-    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => [];
+    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() =>
+        [
+            new TaskTriggerInfo
+            {
+                Type = TaskTriggerInfoType.IntervalTrigger,
+                IntervalTicks = TimeSpan.FromDays(1).Ticks,
+            },
+        ];
 
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken ct)
     {

@@ -1,8 +1,9 @@
 // The settings page: its tabs, the libraries and catalogs, the save. Jellyfin loads it as the page's
 // controller (data-controller in config.html) and calls the default export with the page.
 
-import { pluginId, errorText, checkAddon, renderAddonCard, drawLogos, applyThemeAccent } from './configurationpage?name=gelato-common.js';
+import { pluginId, errorText, checkAddon, renderAddonCard, drawLogos, applyThemeAccent, applyThemePanel } from './configurationpage?name=gelato-common.js';
 import { openSetup, setupOfferedThisTab } from './configurationpage?name=gelato-setup.js';
+import { createStatus } from './configurationpage?name=gelato-status.js';
 
 export default function (view) {
   const guidRegex = /^[0-9a-f]{32}$/i;
@@ -55,6 +56,7 @@ export default function (view) {
     });
     // Again on every switch: a skin's stylesheet may apply after the page has opened.
     applyThemeAccent(page, page.querySelector('#btnSave'));
+    applyThemePanel(page);
     moveInk(tab);
     revealTab(tab);
     try { sessionStorage.setItem(TAB_KEY, tab.dataset.tab); } catch (_) { /* private mode */ }
@@ -65,6 +67,8 @@ export default function (view) {
       renderCatalogs();
       if (allCatalogs.length === 0) loadCatalogs();
     }
+    // Checked anew on every opening of the tab, and only then.
+    if (tab.dataset.tab === 'status') status.load();
   }
 
   tabs.forEach(tab => tab.addEventListener('click', () => openTab(tab.dataset.tab)));
@@ -89,6 +93,8 @@ export default function (view) {
   const txtStreamTTL = page.querySelector('#txtStreamTTL');
   const chkEnableMixed = page.querySelector('#chkEnableMixed');
   const chkExtendLocalSeriesTrees = page.querySelector('#chkExtendLocalSeriesTrees');
+  const treeExceptions = page.querySelector('#treeExceptions');
+  const treeExceptionsList = page.querySelector('#treeExceptionsList');
   const chkAddonSearch = page.querySelector('#chkAddonSearch');
   const chkFilterUnreleased = page.querySelector('#chkFilterUnreleased');
   const txtBufferDays = page.querySelector('#txtBufferDays');
@@ -98,13 +104,16 @@ export default function (view) {
   const chkLazyImages = page.querySelector('#chkLazyImages');
   const chkPersonRemoteTitles = page.querySelector('#chkPersonRemoteTitles');
   const chkRecommendedRemoteTitles = page.querySelector('#chkRecommendedRemoteTitles');
-  const chkHideUnplayedSearchTitles = page.querySelector('#chkHideUnplayedSearchTitles');
+  const selAddSearchTitles = page.querySelector('#selAddSearchTitles');
+  const chkSearchFilesFirst = page.querySelector('#chkSearchFilesFirst');
   const chkPrivateSearchTitles = page.querySelector('#chkPrivateSearchTitles');
   const txtAddonTimeoutSeconds = page.querySelector('#txtAddonTimeoutSeconds');
   const chkPreProbe = page.querySelector('#chkPreProbe');
   const chkRefreshVersionsAfterProbe = page.querySelector('#chkRefreshVersionsAfterProbe');
+  const chkFillPreviews = page.querySelector('#chkFillPreviews');
   const chkPlaybackFailover = page.querySelector('#chkPlaybackFailover');
   const chkAllowLocalNetworkStreams = page.querySelector('#chkAllowLocalNetworkStreams');
+  const txtStreamingServerUrl = page.querySelector('#txtStreamingServerUrl');
   const chkRemuxDbEnabled = page.querySelector('#chkRemuxDbEnabled');
   const chkRemuxDbContribute = page.querySelector('#chkRemuxDbContribute');
 
@@ -294,8 +303,10 @@ export default function (view) {
     page.querySelector('#personRemoteTitlesSetting').classList.toggle('gelatoNested-off', off);
     chkRecommendedRemoteTitles.disabled = off;
     page.querySelector('#recommendedRemoteTitlesSetting').classList.toggle('gelatoNested-off', off);
-    chkHideUnplayedSearchTitles.disabled = off;
-    page.querySelector('#hideUnplayedSearchTitlesSetting').classList.toggle('gelatoNested-off', off);
+    selAddSearchTitles.disabled = off;
+    chkSearchFilesFirst.disabled = off;
+    page.querySelector('#searchFilesFirstSetting').classList.toggle('gelatoNested-off', off);
+    page.querySelector('#addSearchTitlesSetting').classList.toggle('gelatoNested-off', off);
     chkPrivateSearchTitles.disabled = off;
     page.querySelector('#privateSearchTitlesSetting').classList.toggle('gelatoNested-off', off);
   }
@@ -470,9 +481,12 @@ export default function (view) {
 
   // A folder no Jellyfin library holds: Gelato has nowhere to put the items. Said under the
   // select; in the catalog table, where there is no room, as the tooltip.
-  const NO_LIBRARY_WARNING = 'This folder isn\'t in a Jellyfin library yet, so these titles don\'t show up anywhere. ' +
-    'Add a library with this folder in Dashboard > Libraries, or pick one of your libraries and save: ' +
-    'Gelato adds a folder of its own to it.';
+  const NO_LIBRARY = {
+    see: 'This folder isn\'t in a Jellyfin library yet, so these titles don\'t show up anywhere.',
+    fix: 'Add a library with this folder in Dashboard > Libraries, or pick one of your libraries and save: ' +
+      'Gelato adds a folder of its own to it.',
+  };
+  const NO_LIBRARY_WARNING = NO_LIBRARY.see + ' ' + NO_LIBRARY.fix;
 
   function showLibraryWarning(select) {
     // A folder inside a library's folder is in that library: nothing to add.
@@ -682,6 +696,36 @@ export default function (view) {
       catalogsList.replaceChildren(failed);
     }
   }
+
+  // The libraries whose own series are not extended, saved as their folders: a renamed library
+  // gets a new id. Only asked for while series are extended.
+  function fillTreeExceptions(paths) {
+    treeExceptionsList.replaceChildren(...libraries.filter(l => libraryFits(l, 'series')).map(l => {
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = l.Id;
+      input.checked = (l.Locations || []).some(p => paths.includes(p));
+      const label = tableCheckbox(input);
+      label.style.display = 'flex';
+      label.querySelector('.checkboxLabel').textContent = l.Name;
+      return label;
+    }));
+    showTreeExceptions();
+  }
+
+  function showTreeExceptions() {
+    treeExceptions.hidden = !chkExtendLocalSeriesTrees.checked || !treeExceptionsList.childElementCount;
+  }
+
+  // What the list doesn't show stays as saved: the libraries may not have loaded.
+  function pickedTreeExceptions(saved) {
+    const boxes = [...treeExceptionsList.querySelectorAll('input')];
+    const foldersOf = picked => picked.flatMap(b => libraries.find(l => l.Id === b.value)?.Locations || []);
+    const shown = foldersOf(boxes);
+    return [...new Set([...saved.filter(p => !shown.includes(p)), ...foldersOf(boxes.filter(b => b.checked))])];
+  }
+
+  chkExtendLocalSeriesTrees.addEventListener('change', showTreeExceptions);
 
   // A checkbox of the table in the markup Jellyfin's own component builds around one, so it
   // looks like those on the other tabs. The classes alone style it.
@@ -1022,6 +1066,7 @@ export default function (view) {
       if (txtStreamTTL) txtStreamTTL.value = cfg.StreamTTL || 3600;
       if (chkEnableMixed) chkEnableMixed.checked = cfg.EnableMixed ?? true;
       if (chkExtendLocalSeriesTrees) chkExtendLocalSeriesTrees.checked = cfg.ExtendLocalSeriesTrees ?? false;
+      fillTreeExceptions(cfg.ExtendLocalSeriesTreesExcept || []);
       // The setting says the opposite of the switch, as in the setup assistant.
       if (chkAddonSearch) chkAddonSearch.checked = !cfg.DisableSearch;
       if (chkFilterUnreleased) chkFilterUnreleased.checked = cfg.FilterUnreleased || false;
@@ -1033,7 +1078,8 @@ export default function (view) {
       if (chkLazyImages) chkLazyImages.checked = cfg.LazyImages ?? false;
       if (chkPersonRemoteTitles) chkPersonRemoteTitles.checked = cfg.PersonRemoteTitles ?? true;
       chkRecommendedRemoteTitles.checked = cfg.RecommendedRemoteTitles ?? true;
-      chkHideUnplayedSearchTitles.checked = cfg.HideUnplayedSearchTitles ?? false;
+      selAddSearchTitles.value = cfg.AddSearchTitles ?? 'RightAway';
+      chkSearchFilesFirst.checked = cfg.SearchFilesFirst ?? false;
       chkPrivateSearchTitles.checked = cfg.PrivateSearchTitles ?? false;
       if (txtAddonTimeoutSeconds) txtAddonTimeoutSeconds.value = cfg.AddonTimeoutSeconds || 30;
       showPersonRemoteTitles();
@@ -1041,8 +1087,10 @@ export default function (view) {
       chkRefreshVersionsAfterProbe.checked = cfg.RefreshVersionsAfterProbe ?? true;
       showRefreshVersions();
       showInjectorMissing();
+      chkFillPreviews.checked = cfg.FillPreviews ?? false;
       if (chkPlaybackFailover) chkPlaybackFailover.checked = cfg.PlaybackFailover ?? false;
       if (chkAllowLocalNetworkStreams) chkAllowLocalNetworkStreams.checked = cfg.AllowLocalNetworkStreams ?? true;
+      if (txtStreamingServerUrl) txtStreamingServerUrl.value = cfg.StreamingServerUrl || '';
       if (chkRemuxDbEnabled) chkRemuxDbEnabled.checked = cfg.RemuxDbEnabled ?? true;
       if (chkRemuxDbContribute) chkRemuxDbContribute.checked = cfg.RemuxDbContribute ?? true;
 
@@ -1075,6 +1123,7 @@ export default function (view) {
       cfg.StreamTTL = parseInt(txtStreamTTL.value) || 3600;
       cfg.EnableMixed = chkEnableMixed.checked;
       cfg.ExtendLocalSeriesTrees = chkExtendLocalSeriesTrees.checked;
+      cfg.ExtendLocalSeriesTreesExcept = pickedTreeExceptions(cfg.ExtendLocalSeriesTreesExcept || []);
 
       cfg.DisableSearch = !chkAddonSearch.checked;
       cfg.FilterUnreleased = chkFilterUnreleased.checked;
@@ -1086,7 +1135,8 @@ export default function (view) {
       cfg.LazyImages = chkLazyImages.checked;
       cfg.PersonRemoteTitles = chkPersonRemoteTitles.checked;
       cfg.RecommendedRemoteTitles = chkRecommendedRemoteTitles.checked;
-      cfg.HideUnplayedSearchTitles = chkHideUnplayedSearchTitles.checked;
+      cfg.AddSearchTitles = selAddSearchTitles.value;
+      cfg.SearchFilesFirst = chkSearchFilesFirst.checked;
       cfg.PrivateSearchTitles = chkPrivateSearchTitles.checked;
       {
         const t = parseInt(txtAddonTimeoutSeconds.value, 10);
@@ -1094,8 +1144,10 @@ export default function (view) {
       }
       cfg.PreProbe = chkPreProbe.checked;
       cfg.RefreshVersionsAfterProbe = chkRefreshVersionsAfterProbe.checked;
+      cfg.FillPreviews = chkFillPreviews.checked;
       cfg.PlaybackFailover = chkPlaybackFailover.checked;
       cfg.AllowLocalNetworkStreams = chkAllowLocalNetworkStreams.checked;
+      cfg.StreamingServerUrl = txtStreamingServerUrl.value.trim();
       cfg.RemuxDbEnabled = chkRemuxDbEnabled.checked;
       cfg.RemuxDbContribute = chkRemuxDbContribute.checked;
 
@@ -1187,7 +1239,7 @@ export default function (view) {
 
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
-      editBtn.className = 'emby-button';
+      editBtn.className = 'raised emby-button';
       editBtn.is = 'emby-button';
       editBtn.innerHTML = 'Edit';
       editBtn.onclick = () => editOverride(userId);
@@ -1195,7 +1247,7 @@ export default function (view) {
 
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
-      delBtn.className = 'emby-button';
+      delBtn.className = 'raised emby-button';
       delBtn.is = 'emby-button';
       delBtn.innerHTML = 'Delete';
       delBtn.onclick = () => deleteOverride(userId);
@@ -1289,7 +1341,10 @@ export default function (view) {
   function init() {
     drawLogos(page);
     // A skin's stylesheet can come in late: look at its colour once more when it is likely there.
-    setTimeout(() => applyThemeAccent(page, page.querySelector('#btnSave')), 1500);
+    setTimeout(() => {
+      applyThemeAccent(page, page.querySelector('#btnSave'));
+      applyThemePanel(page);
+    }, 1500);
     form.addEventListener("submit", saveConfig);
     txtCatalogSearch.addEventListener('input', renderCatalogs);
     chkFilterUnreleased.addEventListener('change', showUnreleasedHint);
@@ -1360,6 +1415,17 @@ export default function (view) {
     },
   };
   const startSetup = () => openSetup(setupContext);
+
+  const status = createStatus({
+    page,
+    openTab,
+    noLibrary: NO_LIBRARY,
+    copyText,
+    askConfirm,
+    isDirty: () => saveBar.classList.contains('dirty'),
+    reload: setupContext.saved,
+    openDialog,
+  });
 
   view.addEventListener('viewshow', init);
 }

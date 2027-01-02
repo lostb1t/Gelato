@@ -30,6 +30,9 @@ public sealed class RemuxDbService(
     public const string SourceRemuxDb = "remuxdb";
     public const string SourceProbe = "probe";
 
+    /// <summary>When a probe found a debrid service's clip and the row kept RemuxDB's details.</summary>
+    internal const string ServedClipKey = "servedClip";
+
     private static bool Enabled => GelatoPlugin.Instance?.Configuration.RemuxDbEnabled ?? false;
 
     private static bool Contribute =>
@@ -39,13 +42,18 @@ public sealed class RemuxDbService(
     /// The versions RemuxDB knows for a movie or episode, or none when it is turned off or the
     /// title has no IMDb id.
     /// </summary>
-    public Task<IReadOnlyList<RemuxDbVersion>> LookupAsync(string? stremioId, CancellationToken ct)
+    /// <param name="waited">Whether somebody waits for the sync it is for.</param>
+    public Task<IReadOnlyList<RemuxDbVersion>> LookupAsync(
+        string? stremioId,
+        bool waited,
+        CancellationToken ct
+    )
     {
         var title = RemuxDbTitle.FromStremioId(stremioId);
         if (!Enabled || title is null)
             return Task.FromResult<IReadOnlyList<RemuxDbVersion>>([]);
 
-        return client.GetVersionsAsync(title, ct);
+        return client.GetVersionsAsync(title, waited, ct);
     }
 
     /// <summary>
@@ -151,7 +159,8 @@ public sealed class RemuxDbService(
     /// <summary>
     /// Records whether the row's stream is cached on its debrid service, and drops media info a
     /// probe of the service's "not cached" clip left on it: the clip's details once the stream
-    /// is cached (stored before Gelato read the flag, or while the stream sent none), and the
+    /// is cached (stored before Gelato read the flag, or while the stream sent none), or when the
+    /// file is too big to be one (a cached link that answered with the clip once), and the
     /// tracks a playback's probe of a stream not cached left behind. Its next probe reads the
     /// file. The empty track list is returned to be saved with <see cref="Save"/>.
     /// </summary>
@@ -162,9 +171,15 @@ public sealed class RemuxDbService(
         if (isNewRow)
             return null;
 
+        var turnedCached = cached == true && wasCached != true;
+        if (turnedCached)
+            row.SetGelatoData<DateTime?>(ServedClipKey, null);
+
         var source = row.GelatoData<string>("mediaInfo");
         var clip =
-            cached == true && wasCached != true && VersionOrder.IsShortClip(row, primary);
+            cached == true
+            && VersionOrder.HasClipDetails(row, primary)
+            && (turnedCached || IsTooBigForItsRuntime(row));
         var leftOver = cached == false && source is null && HasProbedStreams(row.Id);
         if (!clip && !leftOver)
             return null;
@@ -172,7 +187,7 @@ public sealed class RemuxDbService(
         log.LogDebug(
             "{Row} is {State} on its debrid service; dropping the clip's media info",
             row.Id,
-            cached == true ? "cached now" : "not cached"
+            cached == true ? "cached" : "not cached"
         );
         row.SetGelatoData<string?>("mediaInfo", null);
         row.SetGelatoData<string?>("remuxDbHash", null);
@@ -180,13 +195,23 @@ public sealed class RemuxDbService(
         return new PendingMediaInfo(row.Id, [], []);
     }
 
+    /// <summary>
+    /// Whether the addon's size for the row's file cannot belong to a video as short as the row's:
+    /// over 200 Mbit/s, where a UHD disc ends at 128. A trailer or sample is far below it.
+    /// </summary>
+    private static bool IsTooBigForItsRuntime(Video row) =>
+        row.GelatoData<long?>("size") is > 0 and var size
+        && row.RunTimeTicks is > 0 and var ticks
+        && size * 8d / TimeSpan.FromTicks(ticks).TotalSeconds > 200_000_000;
+
     /// <summary>Saves tracks and chapters <see cref="Apply"/> prepared.</summary>
     public void Save(IEnumerable<PendingMediaInfo> pending, CancellationToken ct)
     {
         foreach (var info in pending)
         {
             mediaStreams.SaveMediaStreams(info.ItemId, info.Streams, ct);
-            if (info.Chapters.Count > 0)
+            // Media info that is dropped takes its chapters with it.
+            if (info.Chapters.Count > 0 || info.Streams.Count == 0)
                 chapters.SaveChapters(info.ItemId, info.Chapters);
         }
     }
@@ -203,6 +228,7 @@ public sealed class RemuxDbService(
 
         var wasRemuxDb = row.GelatoData<string>("mediaInfo") == SourceRemuxDb;
         row.SetGelatoData("mediaInfo", SourceProbe);
+        row.SetGelatoData<DateTime?>(ServedClipKey, null);
 
         // A file RemuxDB knew: nothing to send.
         if (!Contribute || wasRemuxDb)
@@ -253,9 +279,68 @@ public sealed class RemuxDbService(
     public IReadOnlyList<MediaStream> GetStreams(Guid itemId) =>
         mediaStreams.GetMediaStreams(new MediaStreamQuery { ItemId = itemId });
 
-    /// <summary>Puts back streams a failed probe replaced.</summary>
-    public void RestoreStreams(Guid itemId, IReadOnlyList<MediaStream> streams) =>
-        mediaStreams.SaveMediaStreams(itemId, streams, CancellationToken.None);
+    /// <summary>
+    /// What a probe replaces on a row, taken before it: RemuxDB's details, when the row has them.
+    /// </summary>
+    public RowDetails? GetRemuxDbDetails(BaseItem item) =>
+        item is Video row && row.GelatoData<string>("mediaInfo") == SourceRemuxDb
+            ? new RowDetails(
+                row.RunTimeTicks,
+                row.Container,
+                row.TotalBitrate,
+                row.Width,
+                row.Height,
+                row.DefaultVideoStreamIndex,
+                row.HasSubtitles,
+                GetStreams(row.Id),
+                chapters.GetChapters(row.Id)
+            )
+            : null;
+
+    /// <summary>
+    /// Puts back what a probe replaced that found no video, or not the file. The row still has to
+    /// be saved.
+    /// </summary>
+    public void Restore(Video row, RowDetails details)
+    {
+        row.RunTimeTicks = details.RunTimeTicks;
+        row.Container = details.Container;
+        row.TotalBitrate = details.TotalBitrate;
+        row.Width = details.Width;
+        row.Height = details.Height;
+        row.DefaultVideoStreamIndex = details.DefaultVideoStreamIndex;
+        row.HasSubtitles = details.HasSubtitles;
+        mediaStreams.SaveMediaStreams(row.Id, details.Streams, CancellationToken.None);
+        chapters.SaveChapters(row.Id, details.Chapters);
+    }
+
+    /// <summary>
+    /// Whether the probe of a row that has RemuxDB's details found a debrid service's clip and not
+    /// the file: RemuxDB's fit the title's runtime, or the row would not have them.
+    /// </summary>
+    public bool FoundClip(Video row) =>
+        row.PrimaryVersionId is { } owner
+        && VersionOrder.RunsLikeClip(row, libraryManager.GetItemById(owner))
+        && HasProbedStreams(row.Id);
+
+    /// <summary>
+    /// Puts RemuxDB's details back over a clip's, and has the row listed after the others for a
+    /// while (<see cref="VersionOrder.ServedClipLately"/>).
+    /// </summary>
+    public void RestoreOverClip(Video row, RowDetails details)
+    {
+        log.LogInformation(
+            "{Row} answered with a clip of {Runtime}; keeping the details RemuxDB has of the file",
+            row.Id,
+            TimeSpan.FromTicks(row.RunTimeTicks ?? 0)
+        );
+        Restore(row, details);
+        MarkServedClip(row);
+    }
+
+    /// <summary>Lists the row after the others for a while.</summary>
+    public static void MarkServedClip(Video row) =>
+        row.SetGelatoData<DateTime?>(ServedClipKey, DateTime.UtcNow);
 
     /// <summary>
     /// Logs where a probe of a file RemuxDB described disagrees with it: the match picked another
@@ -371,6 +456,19 @@ public sealed class RemuxDbService(
             .ToList();
     }
 }
+
+/// <summary>The details of a row's file a probe replaces.</summary>
+public sealed record RowDetails(
+    long? RunTimeTicks,
+    string? Container,
+    int? TotalBitrate,
+    int Width,
+    int Height,
+    int? DefaultVideoStreamIndex,
+    bool HasSubtitles,
+    IReadOnlyList<MediaStream> Streams,
+    IReadOnlyList<ChapterInfo> Chapters
+);
 
 /// <summary>Tracks and chapters for a row, saved once the row is in the database.</summary>
 public sealed record PendingMediaInfo(

@@ -38,6 +38,25 @@ export function applyThemeAccent(target, button) {
   if (pick) target.style.setProperty('--g-accent', pick[0]);
 }
 
+// The colour under the page's panels. Jellyfin has one for panels, which only fits when the skin uses
+// Jellyfin's palette: one that paints its page itself leaves that at the default theme's grey. Its
+// panels then get the page's own colour, or the first one of its gradient. A picture says no colour:
+// its panels keep Jellyfin's, which goes with the theme's text.
+export function applyThemePanel(target) {
+  const probe = document.createElement('span');
+  target.appendChild(probe);
+  const palette = name => {
+    probe.style.color = 'var(--jf-palette-background-' + name + ', transparent)';
+    return rgb(getComputedStyle(probe).color);
+  };
+  const [paper, base] = [palette('paper'), palette('default')];
+  probe.remove();
+  const style = getComputedStyle(document.querySelector('.backgroundContainer') || document.body);
+  const painted = rgb(style.backgroundColor) || rgb(style.backgroundImage);
+  const color = painted && String(painted) !== String(base) ? painted : paper;
+  target.style.setProperty('--g-panel', color ? 'rgb(' + color + ')' : 'transparent');
+}
+
 // ApiClient rejects with the Response: its body holds the server's reason.
 export async function errorText(e) {
   try {

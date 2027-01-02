@@ -25,8 +25,10 @@ public class GelatoStremioProvider(
     private StremioCatalog? _movieSearchCatalog;
     private StremioCatalog? _seriesSearchCatalog;
     // The memos are regions of the cache (Services/GelatoCache.cs). The addon's metas are per
-    // addon URL; TMDB's answers do not depend on the addon.
-    private string MetaKey(string id) => $"{baseUrl}|{id.ToLowerInvariant()}";
+    // addon URL and type, as the request is: TMDB numbers movies and series apart, so tmdb:550 is
+    // one of each. TMDB's answers do not depend on the addon.
+    private string MetaKey(StremioMediaType mediaType, string id) =>
+        $"{baseUrl}|{mediaType}|{id.ToLowerInvariant()}";
 
     private static string TmdbKey(string kind, string id) => $"{kind}|{id.ToLowerInvariant()}";
 
@@ -171,7 +173,7 @@ public class GelatoStremioProvider(
         return await cache
             .GetOrAddAsync(
                 Services.GelatoCache.Addon,
-                MetaKey(id),
+                MetaKey(mediaType, id),
                 () => addon.GetMetaAsync(id, mediaType),
                 ttl: ttl
             )
@@ -183,11 +185,14 @@ public class GelatoStremioProvider(
     /// <c>tmdb:</c>, ...) and, when it has one, its <c>imdb_id</c>. An addon's meta resource does
     /// not have to accept both formats - AIOStreams' tmdb-addon preset declares only <c>tmdb:</c>
     /// and answers 404 for an IMDb id - so asking for one id alone can fail although the addon has
-    /// the meta under the other one.
+    /// the meta under the other one. The answer keeps the result's TMDB id
+    /// (<see cref="StremioMeta.WithTmdbId"/>).
     /// </summary>
     public async Task<StremioMeta?> GetMetaAsync(StremioMeta meta, TimeSpan? ttl = null)
     {
-        return await GetMetaAsync([meta.ImdbId, meta.Id], meta.Type, ttl).ConfigureAwait(false);
+        var answer = await GetMetaAsync([meta.ImdbId, meta.Id], meta.Type, ttl)
+            .ConfigureAwait(false);
+        return answer?.WithTmdbId(meta.TmdbIdOfId(), meta.Type);
     }
 
     /// <summary>
@@ -1020,6 +1025,27 @@ public class StremioMeta
     [JsonPropertyName("_tvdbId")]
     public string? TvdbIdExtra { get; set; }
 
+    /// <summary>Where AIOMetadata got the title from: "tmdb", "tvdb", ...</summary>
+    [JsonPropertyName("_metaProvider")]
+    public string? MetaProvider { get; set; }
+
+    /// <summary>The weekdays a running series airs on, from AIOMetadata 3.6 and later.</summary>
+    [JsonConverter(typeof(StringOrArrayConverter))]
+    public string? AirDays { get; set; }
+
+    /// <summary>
+    /// The time of day it airs at ("03:00"), sent along with <see cref="AirDays"/> and left out
+    /// when the provider has none.
+    /// </summary>
+    [JsonConverter(typeof(StringOrArrayConverter))]
+    public string? AirTime { get; set; }
+
+    /// <summary>
+    /// The TMDB id the title was asked for by, when the addon answered under another id.
+    /// </summary>
+    [JsonIgnore]
+    public string? KnownTmdbId { get; private set; }
+
     public DateTime? Released { get; set; }
 
     [JsonConverter(typeof(SafeStringEnumConverter<StremioStatus>))]
@@ -1075,6 +1101,12 @@ public class StremioMeta
         if (!string.IsNullOrWhiteSpace(TmdbIdExtra))
         {
             dict[nameof(MetadataProvider.Tmdb)] = TmdbIdExtra;
+        }
+
+        // The id the library item gets, so what is looked up for it goes by the same one.
+        if (KnownTmdbId is not null)
+        {
+            dict[nameof(MetadataProvider.Tmdb)] = KnownTmdbId;
         }
 
         if (!string.IsNullOrWhiteSpace(TvdbIdExtra))
@@ -1151,6 +1183,56 @@ public class StremioMeta
     }
 
     /// <summary>
+    /// Moves guessed release times of a series and its episodes to the start of the release day.
+    /// </summary>
+    /// <remarks>
+    /// Without an air time AIOMetadata sends 20:00 in the country of origin (noon UTC for a country
+    /// it does not know). The unreleased filter hid an episode out since the morning until then.
+    /// A real 20:00 looks the same, so a time is moved only when the meta says it is a guess
+    /// (<see cref="HasGuessedReleaseTimes"/>). Only for a meta as the addon sent it: a second call
+    /// would take the start of the day for a guess.
+    /// </remarks>
+    public void ReleaseFromStartOfDay()
+    {
+        if (Type != StremioMediaType.Series || !HasGuessedReleaseTimes())
+            return;
+
+        Released = StartOfReleaseDay(Released);
+        foreach (var video in Videos ?? [])
+            video.Released = StartOfReleaseDay(video.Released);
+    }
+
+    /// <summary>
+    /// Whether AIOMetadata had no air time for the series: TMDB never has one, TVDB has none when
+    /// the meta names the air days without a time. Without the days it says nothing (an older
+    /// AIOMetadata, an ended series), so the times count as real. TVmaze is left out: its episodes
+    /// carry times of their own, whatever the series says.
+    /// </summary>
+    private bool HasGuessedReleaseTimes() =>
+        MetaProvider?.ToLowerInvariant() switch
+        {
+            "tmdb" => true,
+            "tvdb" => !string.IsNullOrWhiteSpace(AirDays) && string.IsNullOrWhiteSpace(AirTime),
+            _ => false,
+        };
+
+    /// <summary>
+    /// Midnight in the country of origin, 20 hours before the guess, but not before the release
+    /// date begins in UTC: Jellyfin shows an episode's date in UTC, and midnight in Seoul would
+    /// show the day before.
+    /// </summary>
+    private static DateTime? StartOfReleaseDay(DateTime? guess)
+    {
+        if (guess?.ToUniversalTime() is not { } time)
+            return null;
+
+        // 20:00 is between 07:00 UTC (New Zealand) and 06:00 UTC the day after (Hawaii).
+        var date = time.AddHours(-7).Date;
+        var midnight = time.AddHours(-20);
+        return midnight > date ? midnight : date;
+    }
+
+    /// <summary>
     /// Returns the earliest digital (TMDB type 4) release date across all countries, or null if unavailable.
     /// </summary>
     public DateTime? GetDigitalReleaseDate()
@@ -1223,6 +1305,28 @@ public class StremioMeta
     {
         var copy = (StremioMeta)MemberwiseClone();
         copy.App_Extras = App_Extras?.Copy();
+        return copy;
+    }
+
+    /// <summary>The TMDB id this meta's own id is, or null when that is another kind of id.</summary>
+    public string? TmdbIdOfId() =>
+        Id.StartsWith("tmdb:", StringComparison.OrdinalIgnoreCase) && Id.Length > "tmdb:".Length
+            ? Id["tmdb:".Length..]
+            : null;
+
+    /// <summary>
+    /// This meta with the TMDB id it was asked for by, when its own id is not one. An addon
+    /// answers a <c>tmdb:</c> title under its IMDb id, and TMDB does not know the IMDb id of every
+    /// title it has: the TMDB id was gone for good then. Not the addon's <c>_tmdbId</c>, which has
+    /// been wrong. A copy, since the cache's meta also answers items identified as something else.
+    /// </summary>
+    public StremioMeta WithTmdbId(string? tmdbId, StremioMediaType type)
+    {
+        if (string.IsNullOrWhiteSpace(tmdbId) || type != Type || TmdbIdOfId() is not null)
+            return this;
+
+        var copy = Copy();
+        copy.KnownTmdbId = tmdbId;
         return copy;
     }
 
@@ -1645,6 +1749,42 @@ public class StremioStream
     public JsonElement? StreamData { get; set; }
 
     /// <summary>
+    /// Whether <see cref="Url"/> was built by <see cref="UseStreamingServer"/>.
+    /// </summary>
+    [JsonIgnore]
+    public bool OnStreamingServer { get; private set; }
+
+    /// <summary>
+    /// Gives a torrent stream, an info hash without a link, the link a Stremio streaming server
+    /// serves its file at: <c>/{infoHash}/{fileIdx}</c>, where -1 lets the server pick the
+    /// largest video file, with the stream's sources as <c>tr</c> parameters, prefixes included,
+    /// as Stremio's own client sends them.
+    /// </summary>
+    public void UseStreamingServer(string? streamingServerUrl)
+    {
+        if (
+            !string.IsNullOrWhiteSpace(Url)
+            || !IsInfoHash(InfoHash)
+            || StreamLinks.AsHttpUri(streamingServerUrl) is null
+        )
+        {
+            return;
+        }
+
+        var query = string.Join(
+            '&',
+            (Sources ?? []).Select(s => "tr=" + Uri.EscapeDataString(s))
+        );
+
+        Url =
+            $"{streamingServerUrl!.TrimEnd('/')}/{InfoHash!.ToLowerInvariant()}/{StreamingServerFileIdx}"
+            + (query.Length > 0 ? "?" + query : "");
+        OnStreamingServer = true;
+    }
+
+    private int StreamingServerFileIdx => FileIdx ?? -1;
+
+    /// <summary>
     /// Whether the stream's debrid service has the file (AIOStreams'
     /// <c>streamData.service.cached</c>); null when the stream does not say. A stream that is
     /// not cached answers with the service's short "not cached" clip.
@@ -1657,6 +1797,16 @@ public class StremioStream
         && cached.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? cached.GetBoolean()
             : null;
+
+    /// <summary>
+    /// Whether the entry is a button rather than a stream of the title, such as "Refresh Library"
+    /// (AIOStreams' <c>streamData.type</c>). Its link is as valid as a stream's.
+    /// </summary>
+    public bool IsInfo() =>
+        StreamData is { ValueKind: JsonValueKind.Object } data
+        && data.TryGetProperty("type", out var type)
+        && type.ValueKind == JsonValueKind.String
+        && type.ValueEquals("info");
 
     /// <summary>
     /// What identifies the stream's file for RemuxDB. The torrent comes from AIOStreams'
@@ -1738,9 +1888,15 @@ public class StremioStream
     {
         string key;
 
+        // A streaming server link changes with the server's address and the trackers listed;
+        // the file it plays does not.
+        if (OnStreamingServer)
+        {
+            key = $"{InfoHash!.ToLowerInvariant()}/{StreamingServerFileIdx}";
+        }
         // Prefer URL identity when a direct URL exists, even if InfoHash is present.
         // Some providers attach the same InfoHash to multiple hosters (e.g. Dropload/SuperVideo).
-        if (!string.IsNullOrEmpty(Url))
+        else if (!string.IsNullOrEmpty(Url))
         {
             key = Url;
         }

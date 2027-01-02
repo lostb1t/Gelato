@@ -256,7 +256,11 @@
   padding: 1.1em 1.3em .4em;
   border: 1px solid var(--g-line);
   border-radius: var(--g-radius);
-  background: var(--g-card);
+  /* A skin's page can have a pattern or a picture: the skin's own colour (applyThemePanel) and a
+     blur keep it from showing through the text. */
+  background: linear-gradient(var(--g-card), var(--g-card)),
+    color-mix(in srgb, var(--g-panel, transparent) 75%, transparent);
+  backdrop-filter: blur(14px);
 }
 
 #gelatoConfigurationPage .gelatoCard > h3 {
@@ -1348,4 +1352,217 @@ dialog.gelatoSetup::backdrop {
   display: flex;
   gap: .5em;
   margin-top: 1em;
+}
+
+/* The Status tab: a row per problem with a line of its severity's colour, then the counts. */
+#gelatoConfigurationPage #btnRefreshStatus,
+#gelatoConfigurationPage #btnStatusReport {
+  --g-control: 2.3rem;
+  margin: 0;
+  font-size: .85rem;
+}
+
+#gelatoConfigurationPage #btnStatusReport {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+@media (max-width: 40em) {
+  #gelatoConfigurationPage #tab-status .gelatoCard > h3 { flex-wrap: wrap; }
+}
+
+#gelatoConfigurationPage #statusProblems {
+  display: grid;
+  gap: .7em;
+  margin-bottom: 1em;
+}
+
+#gelatoConfigurationPage .statusRow {
+  display: flex;
+  gap: .8em;
+  align-items: flex-start;
+  padding: .8em 1em;
+  border: 1px solid var(--g-line);
+  border-left: 4px solid var(--g-line);
+  border-radius: .4em;
+}
+
+#gelatoConfigurationPage .statusRow.bad { border-left-color: var(--g-bad); }
+#gelatoConfigurationPage .statusRow.warn { border-left-color: var(--g-warn); }
+#gelatoConfigurationPage .statusRow.ok { border-left-color: var(--g-ok); }
+
+/* A tip: nothing is wrong, so no line of a warning's colour. */
+#gelatoConfigurationPage .statusRow.tip { border-left-width: 1px; }
+
+#gelatoConfigurationPage .statusTips { margin: .6em 0 0; }
+
+#gelatoConfigurationPage .statusRow > .material-icons { font-size: 1.5em; }
+#gelatoConfigurationPage .statusRow.bad > .material-icons { color: var(--g-bad); }
+#gelatoConfigurationPage .statusRow.warn > .material-icons { color: var(--g-warn); }
+#gelatoConfigurationPage .statusRow.ok > .material-icons { color: var(--g-ok); }
+#gelatoConfigurationPage .statusRow.tip > .material-icons { color: var(--g-accent-text); }
+
+#gelatoConfigurationPage .statusRow > .gelatoSpin {
+  flex: none;
+  margin: .2em;
+}
+
+#gelatoConfigurationPage .statusText {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.45;
+}
+
+#gelatoConfigurationPage .statusTitle { font-weight: 600; }
+
+#gelatoConfigurationPage .statusSee,
+#gelatoConfigurationPage .statusHint {
+  opacity: .78;
+  font-size: .94em;
+}
+
+#gelatoConfigurationPage .statusPath {
+  display: inline-block;
+  margin: .3em 0;
+  overflow-wrap: anywhere;
+}
+
+#gelatoConfigurationPage .statusFix { font-size: .94em; }
+
+#gelatoConfigurationPage .statusLinks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5em 1.3em;
+  margin-top: .5em;
+  font-size: .94em;
+}
+
+#gelatoConfigurationPage .statusFixButton { margin: 0; }
+
+/* The counts as tiles: the titles large, each kind in a colour of its own with its icon beside
+   it, then what else is worth a number. */
+#gelatoConfigurationPage .statusTiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17em), 1fr));
+  gap: .9em;
+  margin: .9em 0;
+}
+
+#gelatoConfigurationPage .statusTile {
+  --tile: var(--g-accent);
+  position: relative;
+  display: flex;
+  gap: 1em;
+  align-items: center;
+  overflow: hidden;
+  padding: 1em 1.2em;
+  border: 1px solid var(--g-line);
+  border-radius: var(--g-radius);
+  background: var(--g-card);
+}
+
+#gelatoConfigurationPage .statusTile.series { --tile: #a06be0; }
+#gelatoConfigurationPage .statusTile.episodes { --tile: #22b398; }
+
+#gelatoConfigurationPage .statusTile.big {
+  display: block;
+  padding: 1.2em 1.4em;
+  border-color: color-mix(in srgb, var(--tile) 45%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--tile) 26%, transparent),
+    color-mix(in srgb, var(--tile) 5%, transparent));
+}
+
+#gelatoConfigurationPage .statusTile.big > .material-icons {
+  position: absolute;
+  top: .45em;
+  right: .5em;
+  color: var(--tile);
+  font-size: 2.8em;
+  opacity: .75;
+}
+
+#gelatoConfigurationPage .statusNumber {
+  font-size: 1.35em;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+#gelatoConfigurationPage .statusTile.big .statusNumber { font-size: 2.9em; line-height: 1.1; }
+#gelatoConfigurationPage .statusLabel { font-weight: 600; }
+
+/* The streamed share in the kind's colour, the rest is files. */
+#gelatoConfigurationPage .statusBar {
+  position: relative;
+  height: .4em;
+  margin: .8em 0 .5em;
+  overflow: hidden;
+  border-radius: 1em;
+  background: var(--g-line);
+}
+
+#gelatoConfigurationPage .statusBar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--tile);
+}
+
+#gelatoConfigurationPage .statusRing,
+#gelatoConfigurationPage .statusBadge {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 3.8em;
+  height: 3.8em;
+  border-radius: 50%;
+}
+
+#gelatoConfigurationPage .statusBadge { background: var(--g-accent-soft); }
+
+#gelatoConfigurationPage .statusBadge .material-icons {
+  color: var(--g-accent-text);
+  font-size: 1.8em;
+}
+
+/* The ring is a disc with its middle masked out, so any card colour shows through. */
+#gelatoConfigurationPage .statusRing { position: relative; }
+
+#gelatoConfigurationPage .statusRing::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(var(--g-accent) var(--share), var(--g-line) 0);
+  -webkit-mask: radial-gradient(closest-side, transparent 78%, #000 80%);
+  mask: radial-gradient(closest-side, transparent 78%, #000 80%);
+}
+
+#gelatoConfigurationPage .statusRing span { font-size: .9em; font-weight: 700; }
+
+#gelatoConfigurationPage .statusLine { margin: .5em 0; font-size: .94em; }
+
+#gelatoConfigurationPage .statusTimes { width: 100%; border-collapse: collapse; }
+#gelatoConfigurationPage .statusTimes :is(th, td) {
+  padding: .55em .4em;
+  border-bottom: 1px solid var(--g-line);
+  font-weight: inherit;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+#gelatoConfigurationPage .statusTimes th:first-child { width: 100%; padding-left: 0; text-align: left; white-space: normal; }
+#gelatoConfigurationPage .statusTimes thead th { opacity: .78; font-size: .94em; }
+
+#gelatoConfigurationPage .statusReport {
+  box-sizing: border-box;
+  width: 100%;
+  height: min(26em, 50vh);
+  font-family: monospace;
+  font-size: .85rem;
+  line-height: 1.45;
+  white-space: pre;
+  overflow: auto;
+  resize: vertical;
 }

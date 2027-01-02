@@ -16,10 +16,11 @@ public class InsertActionFilter(
     GelatoManager manager,
     IUserManager userManager,
     ILibraryManager libraryManager,
-    PendingSearchTitles pendingTitles,
     PrivateSearchTitles privateTitles,
     ParentalRatings parental,
     SearchActionFilter search,
+    SeriesLookupsAhead seriesLookups,
+    Timings timings,
     ILogger<InsertActionFilter> log
 ) : IAsyncActionFilter, IOrderedFilter
 {
@@ -115,6 +116,7 @@ public class InsertActionFilter(
             insertable
             && libraryManager.GetItemById(guid) is Series localSeries
             && !localSeries.HasStremioId()
+            && !localSeries.IsChannelItem()
         )
         {
             await HandleLocalSeriesAsync(userId, localSeries, ctx.HttpContext.RequestAborted);
@@ -189,20 +191,47 @@ public class InsertActionFilter(
         // applied again behind it, by the same call that runs the refresh the insert would queue.
         var wantsPlayed =
             stremioMeta.Type == StremioMediaType.Series ? ctx.WantsPlayedState() : null;
-        var baseItem = await InsertAsync(
-            guid,
-            stremioMeta,
-            userId,
-            user,
-            copy,
-            refreshItem: wantsPlayed is null,
-            streamSyncFollows: ctx.ListsMediaSources(),
-            pending: true
+        var timing = timings.Start(
+            stremioMeta.Type == StremioMediaType.Series
+                ? TimedOperation.OpenSeries
+                : TimedOperation.OpenMovie
         );
-        if (baseItem is not null)
+        BaseItem? baseItem;
+        try
+        {
+            baseItem = await InsertAsync(
+                guid,
+                stremioMeta,
+                userId,
+                user,
+                copy,
+                refreshItem: wantsPlayed is null,
+                streamSyncFollows: ctx.ListsMediaSources(),
+                pending: true,
+                timing: timing
+            );
+        }
+        catch (Exception ex)
+        {
+            if (timing[TimedPhase.Meta] == 0)
+                timing.Mark(TimedPhase.Meta);
+            timing.Failed(ex, ctx.HttpContext.RequestAborted);
+            throw;
+        }
+        if (baseItem is null)
+            timing.Failed();
+        else
             Redirect(baseItem.Id);
 
-        await next();
+        // What a playback started from the result waits for next is timed as its own.
+        if (ctx.HttpContext.IsPlaybackInfoAction())
+            timing.Done();
+        var answered = await next();
+        timing.Mark(TimedPhase.Page);
+        if (answered.Exception is { } failure)
+            timing.Failed(failure, ctx.HttpContext.RequestAborted);
+        else
+            timing.Done();
 
         if (baseItem is not null && wantsPlayed is bool played)
         {
@@ -214,7 +243,7 @@ public class InsertActionFilter(
     {
         var cfg = GelatoPlugin.Instance!.GetConfig(userId);
 
-        if (cfg.ExtendLocalSeriesTrees)
+        if (manager.ExtendsLocalTree(cfg, series))
         {
             if (manager.HasExtendedTree(series))
             {
@@ -246,7 +275,8 @@ public class InsertActionFilter(
         }
         else
         {
-            // Setting disabled — clean any virtual items that may exist for this series
+            // Setting disabled, or not for this library — clean any virtual items that may exist
+            // for this series
             manager.CleanVirtualTreeItem(series, ct);
         }
     }
@@ -258,7 +288,8 @@ public class InsertActionFilter(
         User user,
         bool refreshItem = true,
         bool copy = false,
-        bool pending = false
+        bool pending = false,
+        Timing? timing = null
     )
     {
         BaseItem? baseItem = null;
@@ -278,7 +309,9 @@ public class InsertActionFilter(
                     false,
                     ct,
                     copy,
-                    savePeople: true
+                    savePeople: true,
+                    pending: pending,
+                    timing: timing
                 );
             }
         );
@@ -287,9 +320,6 @@ public class InsertActionFilter(
         {
             log.LogInformation("inserted new media: {Name}", baseItem.Name);
 
-            // Opened, not played: kept out of the library's listings until someone plays it.
-            if (pending && GelatoPlugin.Instance!.Configuration.HideUnplayedSearchTitles)
-                pendingTitles.Add(baseItem);
 
             // Opened from search: listed for this user only (PrivateSearchTitles).
             privateTitles.Claim(baseItem, user.Id);
@@ -405,7 +435,8 @@ public class InsertActionFilter(
         bool copy,
         bool refreshItem = true,
         bool streamSyncFollows = false,
-        bool pending = false
+        bool pending = false,
+        Timing? timing = null
     )
     {
         var isSeries = stremioMeta.Type == StremioMediaType.Series;
@@ -421,9 +452,16 @@ public class InsertActionFilter(
         if (streamSyncFollows)
             manager.StartStreamSyncAhead(stremioMeta, userId);
 
+        // A series is refreshed before it is answered: TMDB and OMDb are asked next to the meta too.
+        using var lookups =
+            isSeries && manager.IntoBaseItem(stremioMeta) is Series result
+                ? seriesLookups.Start(result, root)
+                : null;
+
         // Fetch full metadata
         var cfg = GelatoPlugin.Instance!.GetConfig(userId);
         var meta = await cfg.Stremio.GetMetaAsync(stremioMeta);
+        timing?.Mark(TimedPhase.Meta);
         if (meta is null)
         {
             log.LogError(
@@ -441,8 +479,10 @@ public class InsertActionFilter(
             user,
             refreshItem,
             copy,
-            pending
+            pending,
+            timing
         );
+        timing?.Mark(TimedPhase.Import);
         if (baseItem is not null)
         {
             manager.RememberInsertedId(guid, baseItem.Id);

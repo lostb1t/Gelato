@@ -15,9 +15,11 @@ namespace Gelato.ScheduledTasks;
 /// days (5) of being opened (<see cref="PendingSearchTitles"/>).
 /// </summary>
 /// <remarks>
-/// Hidden from the task list: <see cref="Config.PluginConfiguration.HideUnplayedSearchTitles"/>
-/// switches it, and it does nothing while that is off. A title is kept, and shows in the library again, when anything of the above is found
-/// on it, also where the event that should have released it was missed.
+/// Hidden from the task list: <see cref="Config.PluginConfiguration.AddSearchTitles"/> switches
+/// it, and it does nothing while opened titles are added right away. A title is kept, and shows in
+/// the library again, when anything of the above is found on it, also where the event that should
+/// have released it was missed. So is, while streams are enough, one of any age that has some: it
+/// can have been hidden before the setting was changed.
 /// </remarks>
 public sealed class RemoveUnplayedSearchTitlesTask(
     ILibraryManager libraryManager,
@@ -27,6 +29,7 @@ public sealed class RemoveUnplayedSearchTitlesTask(
     ItemIdLookup itemIds,
     GelatoManager manager,
     DeleteResourceFilter deleter,
+    ItemIdLookup lookup,
     ILogger<RemoveUnplayedSearchTitlesTask> log
 ) : IScheduledTask, IConfigurableScheduledTask
 {
@@ -34,7 +37,7 @@ public sealed class RemoveUnplayedSearchTitlesTask(
     public string Key => "GelatoRemoveUnplayedSearchTitles";
 
     public string Description =>
-        "Deletes titles opened from search that nobody played within 5 days, while Gelato hides them until played.";
+        "Deletes titles opened from search that nobody played within 5 days, while Gelato keeps them out of the library.";
 
     public string Category => "Gelato Maintenance";
     public bool IsHidden => true;
@@ -63,7 +66,7 @@ public sealed class RemoveUnplayedSearchTitlesTask(
 
         var cfg = GelatoPlugin.Instance!.Configuration;
         var ids = pending.Ids();
-        if (!cfg.HideUnplayedSearchTitles || ids.Length == 0)
+        if (!cfg.HidesSearchTitles || ids.Length == 0)
             return;
 
         var days =
@@ -71,7 +74,7 @@ public sealed class RemoveUnplayedSearchTitlesTask(
                 ? cfg.RemoveUnplayedSearchTitlesDays
                 : Config.PluginConfiguration.DefaultRemoveUnplayedSearchTitlesDays;
         var cutoff = DateTime.UtcNow.AddDays(-days);
-        var listed = ListedIds();
+        var listed = lookup.InCollectionsAndPlaylists();
         var users = userManager.GetUsers().ToList();
         var done = 0;
         foreach (var id in ids)
@@ -81,6 +84,12 @@ public sealed class RemoveUnplayedSearchTitlesTask(
 
             if (libraryManager.GetItemById(id) is not { } item)
                 continue;
+
+            if (pending.ReleaseWithStreams(id))
+            {
+                log.LogInformation("Keeping {Name} ({Id}): it has streams", item.Name, item.Id);
+                continue;
+            }
 
             if (item.DateCreated > cutoff)
                 continue;
@@ -104,24 +113,6 @@ public sealed class RemoveUnplayedSearchTitlesTask(
 
         progress.Report(100);
     }
-
-    // The items any collection or playlist names.
-    private HashSet<Guid> ListedIds() =>
-        [
-            .. libraryManager
-                .GetItemList(
-                    new InternalItemsQuery
-                    {
-                        IncludeItemTypes = [BaseItemKind.BoxSet, BaseItemKind.Playlist],
-                        Recursive = true,
-                        IsDeadPerson = true,
-                    }
-                )
-                .OfType<Folder>()
-                .SelectMany(f => f.LinkedChildren)
-                .Where(c => c.ItemId.HasValue)
-                .Select(c => c.ItemId!.Value),
-        ];
 
     private bool IsKept(
         BaseItem item,

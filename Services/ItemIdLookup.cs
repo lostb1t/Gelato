@@ -1,8 +1,11 @@
 using System.Text.Json;
+using Gelato.Decorators;
 using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Extensions;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Playlists;
 using Microsoft.EntityFrameworkCore;
 
 namespace Gelato.Services;
@@ -21,6 +24,27 @@ namespace Gelato.Services;
 public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
 {
     private static readonly string StreamTagCleanValue = GelatoManager.StreamTag.GetCleanValue();
+
+    /// <summary>A joined query for a title with more versions than this is expensive.</summary>
+    internal const int ManyLinks = 25;
+
+    private static readonly string SeriesType = typeof(Series).FullName!;
+
+    private static readonly string[] MediaTypes =
+    [
+        typeof(Movie).FullName!,
+        SeriesType,
+        typeof(Season).FullName!,
+        typeof(Episode).FullName!,
+    ];
+
+    private static readonly string[] VideoTypes =
+    [
+        typeof(Movie).FullName!,
+        typeof(Episode).FullName!,
+    ];
+
+    private static readonly string[] StremioProviders = ["Stremio", "stremio"];
 
     /// <summary>The ids of the stream rows below any of <paramref name="ancestorIds"/>.</summary>
     public Guid[] StreamRowsUnder(IReadOnlyList<Guid> ancestorIds)
@@ -66,6 +90,123 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
             .ToArray();
     }
 
+    /// <summary>
+    /// The ids of the movies, series, seasons and episodes with a Stremio id that are not released
+    /// at <paramref name="now"/> or have no release date, without the locked ones.
+    /// </summary>
+    public Guid[] Unreleased(DateTime now)
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db
+            .BaseItems.AsNoTracking()
+            .Where(i =>
+                MediaTypes.Contains(i.Type)
+                && !i.IsLocked
+                && (i.EndDate == null || i.EndDate > now)
+                && i.Provider!.Any(p =>
+                    StremioProviders.Contains(p.ProviderId) && p.ProviderValue != ""
+                )
+            )
+            .Select(i => i.Id)
+            .ToArray();
+    }
+
+    /// <summary>
+    /// The movies and episodes <see cref="ItemClassifiers.IsStremioNonPrimary"/> holds for: stream
+    /// rows, other versions and virtual items with a Stremio id, each with the movie/episode it is
+    /// a version of.
+    /// </summary>
+    public IReadOnlyList<(Guid Id, Guid? PrimaryId)> StremioNonPrimaries()
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db
+            .BaseItems.AsNoTracking()
+            .Where(i =>
+                VideoTypes.Contains(i.Type)
+                && i.Provider!.Any(p =>
+                    StremioProviders.Contains(p.ProviderId) && p.ProviderValue != ""
+                )
+                && (
+                    i.PrimaryVersionId != null
+                    || i.IsVirtualItem
+                    || db.ItemValuesMap.Any(m =>
+                        m.ItemId == i.Id
+                        && m.ItemValue.Type == ItemValueType.Tags
+                        && m.ItemValue.CleanValue == StreamTagCleanValue
+                    )
+                )
+            )
+            .Select(i => new { i.Id, i.PrimaryVersionId })
+            .AsEnumerable()
+            .Select(i => (i.Id, i.PrimaryVersionId))
+            .ToList();
+    }
+
+    /// <summary>The ids of the items any collection or playlist names.</summary>
+    public HashSet<Guid> InCollectionsAndPlaylists()
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db
+            .LinkedChildren.AsNoTracking()
+            .Where(l => l.Parent!.Type == BoxSetType || l.Parent!.Type == PlaylistType)
+            .Select(l => l.ChildId)
+            .Distinct()
+            .ToHashSet();
+    }
+
+    /// <summary>
+    /// The ids of the series without a Stremio id that have something with one below them: local
+    /// series Gelato extended.
+    /// </summary>
+    public Guid[] LocalSeriesWithStremioItems()
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db
+            .BaseItems.AsNoTracking()
+            .Where(s =>
+                s.Type == SeriesType
+                && !s.Provider!.Any(p =>
+                    StremioProviders.Contains(p.ProviderId) && p.ProviderValue != ""
+                )
+                && db.AncestorIds.Any(a =>
+                    a.ParentItemId == s.Id
+                    && db.BaseItemProviders.Any(p =>
+                        p.ItemId == a.ItemId
+                        && StremioProviders.Contains(p.ProviderId)
+                        && p.ProviderValue != ""
+                    )
+                )
+            )
+            .Select(s => s.Id)
+            .ToArray();
+    }
+
+    /// <summary>
+    /// Whether the item has so many versions or members that loading it with one joined query is
+    /// expensive (<see cref="LibraryLoads"/>).
+    /// </summary>
+    public bool HasManyLinks(Guid itemId)
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db.LinkedChildren.AsNoTracking().Count(l => l.ParentId == itemId) > ManyLinks;
+    }
+
+    /// <summary>The titles with so many versions that a joined query for them is expensive.</summary>
+    public IReadOnlySet<Guid> WithManyVersions()
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db
+            .LinkedChildren.AsNoTracking()
+            .Where(l =>
+                l.ChildType == LinkedChildType.LinkedAlternateVersion
+                || l.ChildType == LinkedChildType.LocalAlternateVersion
+            )
+            .GroupBy(l => l.ParentId)
+            .Where(g => g.Count() > ManyLinks)
+            .Select(g => g.Key)
+            .ToHashSet();
+    }
+
     /// <summary>Whether anything below <paramref name="ancestorId"/> carries a Stremio id.</summary>
     public bool AnyStremioItemUnder(Guid ancestorId)
     {
@@ -105,6 +246,13 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
         return privateIds.Where(id => !owned.Contains(id)).ToArray();
     }
 
+    /// <summary>Whether any item has a <paramref name="provider"/> id.</summary>
+    public bool AnyWithProvider(string provider)
+    {
+        using var db = dbFactory.CreateDbContext();
+        return db.BaseItemProviders.AsNoTracking().Any(p => p.ProviderId == provider);
+    }
+
     /// <summary>The ids of the items tagged <paramref name="tag"/>.</summary>
     public Guid[] WithTag(string tag)
     {
@@ -130,6 +278,14 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
             .Select(p => p.ItemId)
             .ToArray();
     }
+
+    /// <summary>The ids of the items that carry any of <paramref name="providerIds"/>.</summary>
+    public Guid[] WithAnyProviderId(IReadOnlyDictionary<string, string> providerIds) =>
+        providerIds
+            .Where(p => !string.IsNullOrEmpty(p.Value))
+            .SelectMany(p => WithProviderId(p.Key, p.Value))
+            .Distinct()
+            .ToArray();
 
     /// <summary>
     /// Which of <paramref name="itemIds"/> have alternate versions: their stream rows, and whether
@@ -208,21 +364,47 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
             .ToHashSet();
     }
 
+    /// <summary>Which of <paramref name="itemIds"/> any user is part way through.</summary>
+    public IReadOnlySet<Guid> WithResumePoint(IReadOnlyList<Guid> itemIds)
+    {
+        if (itemIds.Count == 0)
+        {
+            return new HashSet<Guid>();
+        }
+
+        using var db = dbFactory.CreateDbContext();
+        return db
+            .UserData.AsNoTracking()
+            .Where(u => u.PlaybackPositionTicks > 0 && itemIds.Contains(u.ItemId))
+            .Select(u => u.ItemId)
+            .Distinct()
+            .ToHashSet();
+    }
+
     /// <summary>
     /// The collections Jellyfin made for a TMDB collection (the library option "Automatically add
     /// to collection"), each with the movies it holds, stream rows left out.
     /// </summary>
     /// <remarks>
     /// Such a collection is named after its movies' TMDB collection: one whose name a movie in it
-    /// carries as <c>TmdbCollectionName</c>. A collection a user or a catalog made has a name of
-    /// its own.
+    /// carries as <c>TmdbCollectionName</c>. A user can give theirs that name too: it carries
+    /// <see cref="CollectionManagerDecorator.UserMadeProviderId"/>. One made before Gelato set that
+    /// is told by its lock, which Jellyfin Web sets on a new collection unless asked to look for
+    /// metadata, and which Jellyfin's own never have. A catalog's is locked as well.
     /// </remarks>
     public IReadOnlyList<(Guid Id, Guid[] Movies)> AutomaticCollections()
     {
         using var db = dbFactory.CreateDbContext();
         var links = db
             .LinkedChildren.AsNoTracking()
-            .Where(l => l.ChildType == LinkedChildType.Manual && l.Parent!.Type == BoxSetType)
+            .Where(l =>
+                l.ChildType == LinkedChildType.Manual
+                && l.Parent!.Type == BoxSetType
+                && !l.Parent.IsLocked
+                && !l.Parent.Provider!.Any(p =>
+                    p.ProviderId == CollectionManagerDecorator.UserMadeProviderId
+                )
+            )
             .Select(l => new
             {
                 l.ParentId,
@@ -244,7 +426,113 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
             .ToList();
     }
 
+    /// <summary>
+    /// What the library holds, as counts: the titles Gelato streams, the ones that are files, and
+    /// the stream rows with how many of them have media info.
+    /// </summary>
+    public LibraryCounts CountLibrary()
+    {
+        using var db = dbFactory.CreateDbContext();
+        var titles = db
+            .BaseItems.AsNoTracking()
+            .Where(i =>
+                CountedTypes.Contains(i.Type)
+                && i.PrimaryVersionId == null
+                && i.Path != null
+                && (i.ChannelId == null || i.ChannelId == Guid.Empty)
+            )
+            .Select(i => new
+            {
+                i.Type,
+                Streamed = i.Path!.StartsWith("gelato://"),
+                // Neither: a stream row an older Gelato left without its title.
+                Remote = i.Path!.StartsWith("http"),
+            })
+            .Where(i => !i.Remote)
+            .GroupBy(i => new { i.Type, i.Streamed })
+            .Select(g => new
+            {
+                g.Key.Type,
+                g.Key.Streamed,
+                Count = g.Count(),
+            })
+            .ToArray();
+        int Titles(string type, bool streamed) =>
+            titles.FirstOrDefault(t => t.Type == type && t.Streamed == streamed)?.Count ?? 0;
+
+        IQueryable<Guid> Tagged(string cleanTag) =>
+            db
+                .ItemValuesMap.AsNoTracking()
+                .Where(m =>
+                    m.ItemValue.Type == ItemValueType.Tags && m.ItemValue.CleanValue == cleanTag
+                )
+                .Select(m => m.ItemId);
+        var rows = Tagged(StreamTagCleanValue);
+
+        return new LibraryCounts(
+            new TitleCounts(
+                Titles(VideoTypes[0], true),
+                Titles(SeriesType, true),
+                Titles(VideoTypes[1], true)
+            ),
+            new TitleCounts(
+                Titles(VideoTypes[0], false),
+                Titles(SeriesType, false),
+                Titles(VideoTypes[1], false)
+            ),
+            rows.Count(),
+            rows.Count(id => db.MediaStreamInfos.Any(s => s.ItemId == id)),
+            Tagged(PendingSearchTitles.Tag.GetCleanValue()).Count()
+        );
+    }
+
+    /// <summary>
+    /// How many titles have more streams than <see cref="ManyLinks"/>, how many have
+    /// <paramref name="full"/> or more, and the most one has.
+    /// </summary>
+    public ManyVersions CountManyVersions(int full)
+    {
+        using var db = dbFactory.CreateDbContext();
+        var counts = db
+            .ItemValuesMap.AsNoTracking()
+            .Where(m =>
+                m.ItemValue.Type == ItemValueType.Tags
+                && m.ItemValue.CleanValue == StreamTagCleanValue
+                && m.Item.PrimaryVersionId != null
+            )
+            .GroupBy(m => m.Item.PrimaryVersionId)
+            .Select(g => g.Count())
+            .Where(c => c > ManyLinks)
+            .ToArray();
+        return new ManyVersions(
+            counts.Length,
+            counts.Count(c => c >= full),
+            counts.DefaultIfEmpty().Max()
+        );
+    }
+
+    /// <summary>How many of the ids are movies, series and episodes.</summary>
+    public TitleCounts CountTypes(IReadOnlyCollection<Guid> ids)
+    {
+        using var db = dbFactory.CreateDbContext();
+        var types = db
+            .BaseItems.AsNoTracking()
+            .Where(i => ids.Contains(i.Id) && CountedTypes.Contains(i.Type))
+            .GroupBy(i => i.Type)
+            .Select(g => new { g.Key, Count = g.Count() })
+            .ToDictionary(g => g.Key, g => g.Count);
+        return new TitleCounts(
+            types.GetValueOrDefault(VideoTypes[0]),
+            types.GetValueOrDefault(SeriesType),
+            types.GetValueOrDefault(VideoTypes[1])
+        );
+    }
+
+    private static readonly string[] CountedTypes = [.. VideoTypes, SeriesType];
+
     private static readonly string BoxSetType = typeof(BoxSet).FullName!;
+
+    private static readonly string PlaylistType = typeof(Playlist).FullName!;
 
     private static string? TmdbCollectionName(string? data)
     {
@@ -275,3 +563,24 @@ public sealed class ItemIdLookup(IDbContextFactory<JellyfinDbContext> dbFactory)
         public bool HasOtherVersions { get; set; }
     }
 }
+
+/// <summary>Movies, series and episodes.</summary>
+public sealed record TitleCounts(int Movies, int Series, int Episodes);
+
+/// <summary>What <see cref="ItemIdLookup.CountManyVersions"/> counted.</summary>
+/// <param name="Titles">The titles with many streams.</param>
+/// <param name="Full">The ones with as many as Gelato keeps.</param>
+/// <param name="Most">The most streams one title has.</param>
+public sealed record ManyVersions(int Titles, int Full, int Most);
+
+/// <summary>What <see cref="ItemIdLookup.CountLibrary"/> counted.</summary>
+/// <param name="Versions">The stream rows of all titles.</param>
+/// <param name="VersionsWithInfo">How many of them have their tracks stored.</param>
+/// <param name="OpenedNotPlayed">Titles <see cref="PendingSearchTitles"/> keeps out of listings.</param>
+public sealed record LibraryCounts(
+    TitleCounts Streamed,
+    TitleCounts Files,
+    int Versions,
+    int VersionsWithInfo,
+    int OpenedNotPlayed
+);

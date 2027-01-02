@@ -131,6 +131,7 @@ public class StremioAddonClient(string baseUrl, IHttpClientFactory http, ILogger
     public async Task<StremioMeta?> GetMetaAsync(string id, StremioMediaType mediaType)
     {
         var r = await GetJsonAsync<StremioMetaResponse>(BuildUrl(["meta", Kind(mediaType), id]));
+        r?.Meta?.ReleaseFromStartOfDay();
         return r?.Meta;
     }
 

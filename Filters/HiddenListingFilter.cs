@@ -53,7 +53,7 @@ public sealed class HiddenListingFilter(IItemRepository itemRepository) : IAsync
     private void DropPending(ActionExecutingContext ctx, ActionExecutedContext executed)
     {
         if (
-            GelatoPlugin.Instance?.Configuration is not { HideUnplayedSearchTitles: true }
+            GelatoPlugin.Instance?.Configuration is not { HidesSearchTitles: true }
             || !ctx.HttpContext.IsApiListing()
             || ctx.HttpContext.IsSearchRequest()
             || ctx.HttpContext.HasExplicitItemIds()

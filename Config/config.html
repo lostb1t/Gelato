@@ -28,6 +28,7 @@
               <button type="button" class="tab-button" role="tab" data-tab="search"><span class="material-icons search" aria-hidden="true"></span>Search</button>
               <button type="button" class="tab-button" role="tab" data-tab="playback"><span class="material-icons play_circle_outline" aria-hidden="true"></span>Playback</button>
               <button type="button" class="tab-button" role="tab" data-tab="userconfigs"><span class="material-icons people" aria-hidden="true"></span>Users</button>
+              <button type="button" class="tab-button" role="tab" data-tab="status"><span class="material-icons monitor_heart" aria-hidden="true"></span>Status</button>
               <span class="tabInk" aria-hidden="true"></span>
             </div>
             <button type="button" class="tabMore tabMoreLeft" tabindex="-1" aria-hidden="true"><span class="material-icons chevron_left"></span></button>
@@ -118,6 +119,14 @@
                   Your own series also list the seasons and episodes you don't have on disk, and you can stream them.
                   When you save a change, the <strong>Sync series trees</strong> task starts and adds them, or removes
                   them when this is off.
+                </div>
+              </div>
+
+              <div id="treeExceptions" hidden>
+                <h4 class="checkboxListLabel">Not in these libraries</h4>
+                <div id="treeExceptionsList" class="checkboxList paperList checkboxList-paperList"></div>
+                <div class="fieldDescription">
+                  Series in a library you tick list only what you have on disk, for example a library for children.
                 </div>
               </div>
             </div>
@@ -215,6 +224,13 @@
                 </label>
                 <div class="fieldDescription">Search also finds titles that aren't in your library yet. Off: search stays in your library, for every user, and Gelato asks neither AIOStreams nor TMDB.</div>
               </div>
+              <div class="checkboxContainer checkboxContainer-withDescription gelatoNested" id="searchFilesFirstSetting">
+                <label>
+                  <input is="emby-checkbox" type="checkbox" id="chkSearchFilesFirst" />
+                  <span>List your files first</span>
+                </label>
+                <div class="fieldDescription">Search lists the movies and series you have as files before everything else. Titles you don't have follow, as does anything Gelato streams: catalog imports and ones opened from an earlier search. Works only while the search above is on.</div>
+              </div>
               <div class="checkboxContainer checkboxContainer-withDescription gelatoNested" id="personRemoteTitlesSetting">
                 <label>
                   <input is="emby-checkbox" type="checkbox" id="chkPersonRemoteTitles" />
@@ -229,12 +245,14 @@
                 </label>
                 <div class="fieldDescription">"More like this" on a movie or series starts with TMDB's recommendations for it, and the Suggestions tab of Movies adds TMDB's picks to each row: up to half of them titles you don't have yet. They open like search results. A title or row seen for the first time may only show them the next time. Works only while the search above is on.</div>
               </div>
-              <div class="checkboxContainer checkboxContainer-withDescription gelatoNested" id="hideUnplayedSearchTitlesSetting">
-                <label>
-                  <input is="emby-checkbox" type="checkbox" id="chkHideUnplayedSearchTitles" />
-                  <span>Keep opened search results out of the library until played</span>
-                </label>
-                <div class="fieldDescription">A search result you open stays out of the library, the home screen rows, and the counts until someone plays or keeps it (favorite, watchlist, collection, or playlist). Search still finds it. Gelato removes it after 5 days if nobody does.</div>
+              <div class="inputContainer gelatoNested" id="addSearchTitlesSetting">
+                <label class="inputLabel inputLabelUnfocused" for="selAddSearchTitles">Add opened search results to the library:</label>
+                <select is="emby-select" id="selAddSearchTitles" class="emby-select emby-select-withcolor">
+                  <option value="RightAway">Right away</option>
+                  <option value="WithStreams">When they have streams</option>
+                  <option value="WhenPlayed">When played</option>
+                </select>
+                <div class="fieldDescription">Until it's added, a search result you open stays out of the library, the home screen rows, and the counts. Search still finds it, and Gelato removes it after 5 days. <b>When they have streams</b> adds a movie as soon as your addon lists a stream for it, and a series right away. Playing or keeping a title (favorite, watchlist, collection, or playlist) always adds it.</div>
               </div>
               <div class="checkboxContainer checkboxContainer-withDescription gelatoNested" id="privateSearchTitlesSetting">
                 <label>
@@ -302,6 +320,14 @@
 
               <div class="checkboxContainer checkboxContainer-withDescription">
                 <label>
+                  <input is="emby-checkbox" type="checkbox" id="chkFillPreviews" />
+                  <span>Make all scrubbing previews while a stream plays</span>
+                </label>
+                <div class="fieldDescription">Gelato makes a preview when someone scrubs to a spot for the first time, which takes a moment. On, it also makes the rest in the background while the stream plays, so the next person to watch it has them all. That downloads more from your debrid service: up to about 700 MB for a 4K movie, less when it has a smaller version of the same cut. Previews need <b>Enable trickplay image extraction</b> turned on in the library's settings.</div>
+              </div>
+
+              <div class="checkboxContainer checkboxContainer-withDescription">
+                <label>
                   <input is="emby-checkbox" type="checkbox" id="chkPlaybackFailover" />
                   <span>Try the next stream when one doesn't start</span>
                 </label>
@@ -313,7 +339,13 @@
                   <input is="emby-checkbox" type="checkbox" id="chkAllowLocalNetworkStreams" />
                   <span>Allow streams from the local network</span>
                 </label>
-                <div class="fieldDescription">Keeps streams whose link points at this server or your local network, such as a MediaFlow or StremThru proxy you host yourself. Off, only the addon's own host may be local.</div>
+                <div class="fieldDescription">Keeps streams whose link points at this server or your local network, such as a MediaFlow or StremThru proxy you host yourself. Off, only the addon's own host and the streaming server may be local.</div>
+              </div>
+
+              <div class="inputContainer">
+                <label class="inputLabel inputLabelUnfocused" for="txtStreamingServerUrl">Streaming server URL:</label>
+                <input type="text" id="txtStreamingServerUrl" class="emby-input" placeholder="http://127.0.0.1:11470" />
+                <div class="fieldDescription">Plays torrent streams, which have no link, from a Stremio streaming server such as <a href="https://github.com/rivulet-kodi/rivulet-engine" target="_blank" class="button-link">rivulet-engine</a>, at the address Jellyfin reaches it on. The server downloads the torrent while it plays and shares it with other peers. Pages don't probe these streams before playback, as that would start the download. Empty, torrent streams are skipped.</div>
               </div>
 
               <div class="inputContainer">
@@ -434,9 +466,30 @@
                 <div class="gelatoOverrideActions">
                   <button type="button" id="btnAddOverride" is="emby-button" class="raised emby-button">Save
                     override</button>
-                  <button type="button" id="btnCancelOverride" is="emby-button" class="emby-button">Cancel</button>
+                  <button type="button" id="btnCancelOverride" is="emby-button" class="raised emby-button">Cancel</button>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <!-- Status -->
+          <div id="tab-status" class="tab-content" role="tabpanel">
+            <div class="gelatoCard wide">
+              <h3><span class="material-icons fact_check" aria-hidden="true"></span>Health check
+                <button type="button" is="emby-button" class="raised emby-button" id="btnStatusReport">Copy report</button>
+                <button type="button" is="emby-button" class="raised emby-button" id="btnRefreshStatus">Refresh</button>
+              </h3>
+              <p class="cardLead">Looks for problems with your saved settings and your libraries. Nothing changes until you select a fix.</p>
+              <div id="statusProblems" aria-live="polite"></div>
+            </div>
+            <div class="gelatoCard wide">
+              <h3><span class="material-icons bar_chart" aria-hidden="true"></span>Your library in numbers</h3>
+              <div id="statusNumbers"><span class="gelatoSpin"></span></div>
+            </div>
+            <div class="gelatoCard wide">
+              <h3><span class="material-icons timer" aria-hidden="true"></span>How long things take</h3>
+              <p class="cardLead">Since the last restart; median and p95 of the last 100 of each. Kept on this server only.</p>
+              <div id="statusTimes"><span class="gelatoSpin"></span></div>
             </div>
           </div>
 

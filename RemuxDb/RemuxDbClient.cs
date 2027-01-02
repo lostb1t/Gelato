@@ -20,7 +20,12 @@ namespace Gelato.RemuxDb;
 /// id generated for this install (<see cref="Config.PluginConfiguration.RemuxDbClientId"/>) and
 /// derived from nothing else.
 /// </remarks>
-public sealed class RemuxDbClient(HttpClient http, GelatoCache owner, ILogger<RemuxDbClient> log)
+public sealed class RemuxDbClient(
+    HttpClient http,
+    GelatoCache owner,
+    Timings timings,
+    ILogger<RemuxDbClient> log
+)
 {
     public const string DefaultUrl = "https://remuxdb.1632022.xyz";
 
@@ -50,13 +55,14 @@ public sealed class RemuxDbClient(HttpClient http, GelatoCache owner, ILogger<Re
     /// </summary>
     public async Task<IReadOnlyList<RemuxDbVersion>> GetVersionsAsync(
         RemuxDbTitle title,
+        bool waited,
         CancellationToken ct
     )
     {
         if (Ahead.TryTake(title.CacheKey) is { } ahead)
             return await ahead.WaitAsync(ct).ConfigureAwait(false);
 
-        return await LookupAsync(title, ct).ConfigureAwait(false);
+        return await LookupAsync(title, waited, ct).ConfigureAwait(false);
     }
 
     // Static: the client is a typed HttpClient, so every service that takes one has its own.
@@ -69,7 +75,7 @@ public sealed class RemuxDbClient(HttpClient http, GelatoCache owner, ILogger<Re
     /// then waits for neither the addon's streams nor this.
     /// </summary>
     public void StartLookupAhead(RemuxDbTitle title) =>
-        Ahead.Start(title.CacheKey, () => LookupAsync(title, CancellationToken.None));
+        Ahead.Start(title.CacheKey, () => LookupAsync(title, true, CancellationToken.None));
 
     /// <summary>
     /// Drops the lookups nobody has taken yet: they were asked of the RemuxDB the configuration
@@ -79,6 +85,7 @@ public sealed class RemuxDbClient(HttpClient http, GelatoCache owner, ILogger<Re
 
     private async Task<IReadOnlyList<RemuxDbVersion>> LookupAsync(
         RemuxDbTitle title,
+        bool waited,
         CancellationToken ct
     )
     {
@@ -95,6 +102,7 @@ public sealed class RemuxDbClient(HttpClient http, GelatoCache owner, ILogger<Re
 
         IReadOnlyList<RemuxDbVersion> versions = [];
         var ttl = ErrorTtl;
+        var timing = timings.Start(TimedOperation.RemuxDb, waited);
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -120,6 +128,7 @@ public sealed class RemuxDbClient(HttpClient http, GelatoCache owner, ILogger<Re
                     title.CacheKey,
                     (int)response.StatusCode
                 );
+                timing.Failed();
             }
             else
             {
@@ -129,9 +138,11 @@ public sealed class RemuxDbClient(HttpClient http, GelatoCache owner, ILogger<Re
                         .ConfigureAwait(false) ?? [];
                 ttl = versions.Count > 0 ? FoundTtl : NotFoundTtl;
             }
+            timing.Done();
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
+            timing.TimedOut();
             log.LogWarning(
                 "RemuxDB lookup for {Title} timed out after {Seconds}s",
                 title.CacheKey,
@@ -142,6 +153,7 @@ public sealed class RemuxDbClient(HttpClient http, GelatoCache owner, ILogger<Re
         // RemuxDbUrl): media info is extra, and a failed lookup must not fail the stream sync.
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
+            timing.Failed();
             log.LogWarning("RemuxDB lookup for {Title} failed: {Error}", title.CacheKey, ex.Message);
         }
 

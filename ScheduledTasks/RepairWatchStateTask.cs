@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Gelato.Services;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations;
 using MediaBrowser.Controller.Entities;
@@ -41,6 +42,7 @@ public sealed partial class RepairWatchStateTask(
     ILibraryManager libraryManager,
     IItemPersistenceService persistence,
     IDbContextFactory<JellyfinDbContext> dbFactory,
+    ItemIdLookup lookup,
     GelatoManager manager
 ) : IScheduledTask
 {
@@ -171,8 +173,8 @@ public sealed partial class RepairWatchStateTask(
         CancellationToken ct
     )
     {
-        var items = libraryManager
-            .GetItemList(
+        var ids = libraryManager
+            .GetItemIds(
                 new InternalItemsQuery
                 {
                     IncludeItemTypes =
@@ -195,7 +197,7 @@ public sealed partial class RepairWatchStateTask(
             )
             // Stream rows copy the provider ids of the item they hang off, so they resolve to the
             // same keys. Reattaching onto one would hide the watch state behind a row nobody sees.
-            .Where(item => !item.IsStremioNonPrimary())
+            .Except(lookup.StremioNonPrimaries().Select(v => v.Id))
             .ToList();
 
         var reattached = 0;
@@ -205,7 +207,7 @@ public sealed partial class RepairWatchStateTask(
         var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         await using (db.ConfigureAwait(false))
         {
-            foreach (var item in items)
+            foreach (var item in libraryManager.LoadInBatches(ids).SelectMany(batch => batch))
             {
                 ct.ThrowIfCancellationRequested();
 
@@ -273,7 +275,7 @@ public sealed partial class RepairWatchStateTask(
                 }
 
                 if (++processed % 50 == 0)
-                    progress.Report(processed * ReattachShare / items.Count);
+                    progress.Report(processed * ReattachShare / ids.Count);
             }
         }
 

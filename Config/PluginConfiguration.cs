@@ -6,6 +6,22 @@ using Microsoft.Extensions.Logging;
 
 namespace Gelato.Config;
 
+/// <summary>When a title opened from search is added to the library.</summary>
+public enum AddSearchTitlesMode
+{
+    /// <summary>With the opening.</summary>
+    RightAway,
+
+    /// <summary>
+    /// A movie once a stream sync found a stream for it. A series with the opening: its page asks
+    /// for no streams.
+    /// </summary>
+    WithStreams,
+
+    /// <summary>Once someone plays or keeps it.</summary>
+    WhenPlayed,
+}
+
 public class PluginConfiguration : BasePluginConfiguration
 {
     public string MoviePath { get; set; } = Path.Combine(Path.GetTempPath(), "gelato", "movies");
@@ -22,6 +38,14 @@ public class PluginConfiguration : BasePluginConfiguration
     public string Url { get; set; } = "";
     public bool EnableMixed { get; set; } = false;
     public bool ExtendLocalSeriesTrees { get; set; } = false;
+
+    /// <summary>
+    /// The folders of the libraries <see cref="ExtendLocalSeriesTrees"/> leaves alone: their series
+    /// list what is on disk and nothing else. Folders, because Jellyfin gives a renamed library a
+    /// new id. The exceptions rather than the picked libraries, so an install from before this
+    /// setting, and a library added later, are extended as before.
+    /// </summary>
+    public List<string> ExtendLocalSeriesTreesExcept { get; set; } = [];
     public bool FilterUnreleased { get; set; } = false;
     public int FilterUnreleasedBufferDays { get; set; } = 0;
     public bool DisableSourceCount { get; set; } = true;
@@ -30,6 +54,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool CreateCollections { get; set; } = false;
     public int MaxCollectionItems { get; set; } = 100;
     public bool DisableSearch { get; set; } = false;
+
+    /// <summary>
+    /// A search lists what the library holds as files before everything Gelato streams, instead
+    /// of the addon's order.
+    /// </summary>
+    public bool SearchFilesFirst { get; set; } = false;
+
     /// <summary>
     /// The library-only switch in Jellyfin Web's search bar (Frontend/js/local-search-toggle.js).
     /// Named for when it was the only injected script.
@@ -61,12 +92,36 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool RecommendedRemoteTitles { get; set; } = true;
 
     /// <summary>
-    /// A title put into the library because someone opened it from search stays out of the
-    /// library's listings until someone plays it, marks it a favourite, likes it (a watchlist)
-    /// or adds it to a collection or playlist, and is removed again when nobody did within
-    /// <see cref="RemoveUnplayedSearchTitlesDays"/>. Search still finds it.
+    /// When a title opened from search shows in the library. Until then it is stored but stays
+    /// out of the library's listings, search still finds it, and it is removed again after
+    /// <see cref="RemoveUnplayedSearchTitlesDays"/>. In every mode it is added once someone plays
+    /// it, marks it a favourite, likes it (a watchlist) or adds it to a collection or playlist.
     /// </summary>
-    public bool HideUnplayedSearchTitles { get; set; } = false;
+    public AddSearchTitlesMode AddSearchTitles { get; set; } = AddSearchTitlesMode.RightAway;
+
+    /// <summary>Whether titles opened from search can be hidden (<see cref="AddSearchTitles"/>).</summary>
+    [JsonIgnore]
+    [XmlIgnore]
+    public bool HidesSearchTitles => AddSearchTitles != AddSearchTitlesMode.RightAway;
+
+    /// <summary>
+    /// The checkbox <see cref="AddSearchTitles"/> replaced, read from a configuration file saved
+    /// before and never written. Not in the JSON: a settings page the browser kept from before the
+    /// update would switch the setting back with it.
+    /// </summary>
+    [JsonIgnore]
+    public bool HideUnplayedSearchTitles
+    {
+        get => false;
+        set
+        {
+            if (value)
+                AddSearchTitles = AddSearchTitlesMode.WhenPlayed;
+        }
+    }
+
+    /// <summary>Keeps the old setting out of the file (asked by the XML serializer).</summary>
+    public bool ShouldSerializeHideUnplayedSearchTitles() => false;
 
     /// <summary>
     /// A title put into the library because someone opened it from search is listed only for the
@@ -127,6 +182,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool PreProbe { get; set; } = true;
 
     /// <summary>
+    /// While a stream plays, make the scrubbing previews nobody has asked for yet, so whoever
+    /// watches it next has them all (<see cref="Services.InstantTrickplay"/>). Off by default: it
+    /// downloads a part of the file on top of what plays.
+    /// </summary>
+    public bool FillPreviews { get; set; }
+
+    /// <summary>
     /// When the stream a title plays by default does not start (a dead or truncated debrid
     /// link), play the next of its streams instead. A version picked by hand is played as it is.
     /// </summary>
@@ -137,6 +199,13 @@ public class PluginConfiguration : BasePluginConfiguration
     /// own host may be one; link-local addresses are dropped either way (lostb1t/Gelato#356).
     /// </summary>
     public bool AllowLocalNetworkStreams { get; set; } = true;
+
+    /// <summary>
+    /// Base URL of a Stremio streaming server (Stremio's own, or rivulet-engine) as Jellyfin
+    /// reaches it. A torrent stream, with an info hash and no link, plays from it; empty, such
+    /// streams are skipped.
+    /// </summary>
+    public string StreamingServerUrl { get; set; } = "";
 
     /// <summary>
     /// Submit a stream's probe to RemuxDB when it played a file RemuxDB did not know. Anonymous,
@@ -300,9 +369,11 @@ public class UserConfig
             CatalogMaxItems = baseConfig.CatalogMaxItems,
             EnableMixed = baseConfig.EnableMixed,
             ExtendLocalSeriesTrees = baseConfig.ExtendLocalSeriesTrees,
+            ExtendLocalSeriesTreesExcept = baseConfig.ExtendLocalSeriesTreesExcept,
+            SearchFilesFirst = baseConfig.SearchFilesFirst,
             FilterUnreleased = baseConfig.FilterUnreleased,
             FilterUnreleasedBufferDays = baseConfig.FilterUnreleasedBufferDays,
-            HideUnplayedSearchTitles = baseConfig.HideUnplayedSearchTitles,
+            AddSearchTitles = baseConfig.AddSearchTitles,
             PrivateSearchTitles = baseConfig.PrivateSearchTitles,
             AddonTimeoutSeconds = baseConfig.AddonTimeoutSeconds,
             RemoveUnplayedSearchTitlesDays = baseConfig.RemoveUnplayedSearchTitlesDays,
@@ -313,6 +384,7 @@ public class UserConfig
             MaxCollectionItems = baseConfig.MaxCollectionItems,
             RemuxDbEnabled = baseConfig.RemuxDbEnabled,
             PreProbe = baseConfig.PreProbe,
+            FillPreviews = baseConfig.FillPreviews,
             PlaybackFailover = baseConfig.PlaybackFailover,
             RemuxDbContribute = baseConfig.RemuxDbContribute,
             RemuxDbUrl = baseConfig.RemuxDbUrl,

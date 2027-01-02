@@ -4,12 +4,14 @@
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using Gelato.Services;
+using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Querying;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 
 namespace Gelato.Decorators;
 
@@ -17,7 +19,8 @@ public sealed class GelatoItemRepository(
     IItemRepository inner,
     IHttpContextAccessor http,
     ItemWriteCounter writes,
-    ItemIdLookup lookup
+    ItemIdLookup lookup,
+    ILogger<GelatoItemRepository> log
 ) : IItemRepository
 {
     private static readonly BaseItemKind[] ListScopeMediaKinds =
@@ -38,11 +41,49 @@ public sealed class GelatoItemRepository(
     private readonly IHttpContextAccessor _http =
         http ?? throw new ArgumentNullException(nameof(http));
 
-    public BaseItem RetrieveItem(Guid id) => inner.RetrieveItem(id);
+    /// <remarks>
+    /// Every item Jellyfin has not cached comes through here. One with many versions is loaded
+    /// with a query per joined table: opening a movie with 800 versions took a gigabyte.
+    /// </remarks>
+    public BaseItem RetrieveItem(Guid id) =>
+        lookup.HasManyLinks(id)
+        && inner.GetItemList(LibraryLoads.ByIds([id])).FirstOrDefault() is { } item
+            ? item
+            : inner.RetrieveItem(id);
 
     public QueryResult<BaseItem> GetItems(InternalItemsQuery filter)
     {
-        return inner.GetItems(ApplyFilters(filter));
+        filter = ApplyFilters(filter);
+        if (ListsSearchMatches(filter))
+            return new QueryResult<BaseItem>();
+        if (!MayHoldManyVersions(filter))
+            return inner.GetItems(filter);
+
+        // As Jellyfin's own GetItems: without a page to cut, the total is the list's length.
+        if (
+            !filter.EnableTotalRecordCount
+            || (!filter.Limit.HasValue && (filter.StartIndex ?? 0) == 0)
+        )
+        {
+            var all = GetIdsThenItems(filter);
+            return new QueryResult<BaseItem>(filter.StartIndex, all.Count, all);
+        }
+
+        var start = filter.StartIndex ?? 0;
+        var limit = filter.Limit;
+        // Jellyfin adds these when it prepares a query that has a limit (PrepareFilterQuery).
+        if (filter.EnableGroupByMetadataKey)
+            limit += 4;
+
+        // Every id, so the total comes with it, and the page is cut here.
+        filter.StartIndex = null;
+        filter.Limit = null;
+        var ids = inner.GetItemIdsList(filter);
+        filter.StartIndex = start;
+        filter.Limit = limit;
+
+        var page = ids.Skip(start).Take(limit ?? int.MaxValue).ToArray();
+        return new QueryResult<BaseItem>(start, ids.Count, LoadSeparately(page, filter));
     }
 
     public IReadOnlyList<Guid> GetItemIdsList(InternalItemsQuery filter) =>
@@ -50,7 +91,98 @@ public sealed class GelatoItemRepository(
 
     public IReadOnlyList<BaseItem> GetItemList(InternalItemsQuery filter)
     {
-        return inner.GetItemList(ApplyFilters(filter));
+        filter = ApplyFilters(filter);
+        if (ListsSearchMatches(filter))
+            return [];
+        return MayHoldManyVersions(filter)
+            ? GetIdsThenItems(filter)
+            : inner.GetItemList(filter);
+    }
+
+    /// <summary>
+    /// Whether the query is a search's listing of its matches. It is answered with their ids, in
+    /// <see cref="SearchListing"/>, and no items.
+    /// </summary>
+    private bool ListsSearchMatches(InternalItemsQuery filter)
+    {
+        var listing = _http.ReadRequest(ctx => SearchListing.Find(ctx, filter.ItemIds), null);
+        if (listing is null)
+            return false;
+
+        listing.Ids = inner.GetItemIdsList(filter);
+        return true;
+    }
+
+    private IReadOnlyList<BaseItem> GetIdsThenItems(InternalItemsQuery filter) =>
+        // Jellyfin itself reads the ids first for a random order.
+        filter.OrderBy.Any(o => o.OrderBy == ItemSortBy.Random)
+            ? inner.GetItemList(filter)
+            : LoadSeparately([.. inner.GetItemIdsList(filter)], filter);
+
+    /// <summary>
+    /// The items with those ids, in that order, with what <paramref name="filter"/> asks to load,
+    /// each joined table with a query of its own.
+    /// </summary>
+    private IReadOnlyList<BaseItem> LoadSeparately(Guid[] ids, InternalItemsQuery filter)
+    {
+        // No ids would mean no filter: the whole library.
+        if (ids.Length == 0)
+            return [];
+
+        log.LogDebug("Listing: loading {Count} item(s) by id", ids.Length);
+        var query = LibraryLoads.ByIds(ids);
+        query.DtoOptions = filter.DtoOptions;
+        query.SkipDeserialization = filter.SkipDeserialization;
+        query.IncludeExtras = filter.IncludeExtras;
+        var items = inner.GetItemList(query).ToDictionary(i => i.Id);
+        return [.. ids.Where(items.ContainsKey).Select(id => items[id])];
+    }
+
+    private static readonly BaseItemKind[] VersionedKinds =
+    [
+        BaseItemKind.Movie,
+        BaseItemKind.Episode,
+        BaseItemKind.Video,
+        BaseItemKind.MusicVideo,
+    ];
+
+    /// <summary>
+    /// Whether the query can return a title with so many versions that Jellyfin's joined query
+    /// takes hundreds of megabytes for it (<see cref="LibraryLoads"/>). Then the ids are read
+    /// first and the items by id. Every other listing goes to Jellyfin as it is.
+    /// </summary>
+    private bool MayHoldManyVersions(InternalItemsQuery filter)
+    {
+        var types = filter.IncludeItemTypes;
+        if (types.Length != 0 && !types.Intersect(VersionedKinds).Any())
+            return false;
+
+        // Trailers load a table of their own that a query by id does not ask for.
+        if (filter.TrailerTypes.Length != 0 || types.Contains(BaseItemKind.Trailer))
+            return false;
+
+        var titles = GetManyVersions();
+        return titles.Count != 0
+            && (filter.ItemIds.Length == 0 || filter.ItemIds.Any(titles.Contains));
+    }
+
+    private sealed record ManyVersions(long Version, IReadOnlySet<Guid> Ids);
+
+    private volatile ManyVersions _manyVersions;
+
+    // Kept like the unreleased set, until the next item write. Reading it costs 0.1 ms per
+    // thousand links.
+    private IReadOnlySet<Guid> GetManyVersions()
+    {
+        var version = writes.Version;
+        var kept = _manyVersions;
+        if (kept is not null && kept.Version == version)
+            return kept.Ids;
+
+        var read = new ManyVersions(version, lookup.WithManyVersions());
+        if (writes.IsCounting)
+            _manyVersions = read;
+        return read.Ids;
     }
 
     private InternalItemsQuery ApplyFilters(InternalItemsQuery filter)
@@ -98,8 +230,7 @@ public sealed class GelatoItemRepository(
         if (!isListingIntent)
             return filter;
 
-        var filterUnreleased = GelatoPlugin.Instance!.Configuration.FilterUnreleased;
-        var bufferDays = GelatoPlugin.Instance.Configuration.FilterUnreleasedBufferDays;
+        var bufferDays = GelatoPlugin.Instance!.Configuration.FilterUnreleasedBufferDays;
         var hasIncludeTypes = includeTypes.Length != 0;
         var isStreamTagQuery = filter.Tags.Contains(
             GelatoManager.StreamTag,
@@ -134,15 +265,25 @@ public sealed class GelatoItemRepository(
         // drops the episodes of a series the filter hides.
         if (
             filter.MaxPremiereDate is not null
-            || !filterUnreleased
             || _http.ReadRequest(ctx => ctx.IsUpcomingEpisodes(), false)
         )
             return filter;
 
         var isPremiereFilteredQuery =
             !hasIncludeTypes || includeTypes.Intersect(PremiereFilterMediaKinds).Any();
-        if (!isPremiereFilteredQuery)
-            return filter;
+        if (isPremiereFilteredQuery)
+            ExcludeUnreleased(filter);
+
+        return filter;
+    }
+
+    /// <summary>
+    /// Leaves the unreleased Gelato items out of a listing while the filter is on.
+    /// </summary>
+    private void ExcludeUnreleased(InternalItemsQuery filter)
+    {
+        if (GelatoPlugin.Instance?.Configuration is not { FilterUnreleased: true } config)
+            return;
 
         // Gelato items carry their release in EndDate (digital for movies, premiere for
         // series/episodes; sentinel 9999 = no release date known). Setting MaxEndDate on the query
@@ -153,11 +294,9 @@ public sealed class GelatoItemRepository(
         // StremioMeta.IsReleased reads it for the addon search. Adding the days to the cutoff
         // instead of subtracting them listed items that many days *before* their release: a buffer
         // of 120 put a film premiering in 89 days into the library.
-        var unreleased = GetUnreleasedGelatoIds(ReleaseCutoff(bufferDays));
+        var unreleased = GetUnreleasedGelatoIds(ReleaseCutoff(config.FilterUnreleasedBufferDays));
         if (unreleased.Length > 0)
             filter.ExcludeItemIds = [.. filter.ExcludeItemIds, .. unreleased];
-
-        return filter;
     }
 
     /// <summary>
@@ -245,15 +384,15 @@ public sealed class GelatoItemRepository(
     }
 
     /// <summary>
-    /// Leaves the titles opened from search and never played out of a listing, unless the listing
-    /// is a search: a search still finds them.
+    /// Leaves the titles opened from search and not added to the library yet out of a listing,
+    /// unless the listing is a search: a search still finds them.
     /// </summary>
     private void ExcludePending(InternalItemsQuery filter)
     {
         ExcludePrivate(filter);
 
         if (
-            !GelatoPlugin.Instance!.Configuration.HideUnplayedSearchTitles
+            !GelatoPlugin.Instance!.Configuration.HidesSearchTitles
             || _http.ReadRequest(ctx => ctx.IsSearchRequest(), true)
         )
             return;
@@ -296,7 +435,7 @@ public sealed class GelatoItemRepository(
     /// series' seasons and episodes with it. Empty while the setting is off.
     /// </summary>
     public IReadOnlySet<Guid> GetPendingIds() =>
-        GelatoPlugin.Instance?.Configuration.HideUnplayedSearchTitles == true
+        GelatoPlugin.Instance?.Configuration.HidesSearchTitles == true
             ? GetPending().Set
             : new HashSet<Guid>();
 
@@ -392,7 +531,7 @@ public sealed class GelatoItemRepository(
     /// counting every movie in the database, so also an unreleased one or one opened from search
     /// that Gelato keeps out of listings, and it never deletes one or takes a movie out of it.
     /// That listed collections of one movie (or none). Collections a user or a catalog made are
-    /// left alone.
+    /// left alone, whatever their name.
     /// </remarks>
     public IReadOnlySet<Guid> GetThinCollectionIds()
     {
@@ -454,7 +593,30 @@ public sealed class GelatoItemRepository(
     )
     {
         ExcludePending(filter);
-        return inner.GetLatestItemList(filter, collectionType);
+        // The limit is applied in this query: titles dropped from its answer
+        // (HiddenListingFilter) left the row short, or empty after an import of upcoming titles.
+        // The shows' row is chosen from episodes, whose own dates the set goes by.
+        if (_http.ReadRequest(ctx => ctx.IsApiListing() || ctx.IsHomeScreenSectionListing(), false))
+            ExcludeUnreleased(filter);
+        if (!MayHoldManyVersions(filter))
+            return inner.GetLatestItemList(filter, collectionType);
+
+        // There is no query for the ids of this list, so it is asked for without the tables that
+        // multiply a title's versions, and its items are loaded after it.
+        var (options, skip) = (filter.DtoOptions, filter.SkipDeserialization);
+        filter.DtoOptions = new DtoOptions(false) { EnableImages = false, EnableUserData = false };
+        filter.SkipDeserialization = true;
+        Guid[] ids;
+        try
+        {
+            ids = [.. inner.GetLatestItemList(filter, collectionType).Select(i => i.Id)];
+        }
+        finally
+        {
+            (filter.DtoOptions, filter.SkipDeserialization) = (options, skip);
+        }
+
+        return LoadSeparately(ids, filter);
     }
 
     public QueryResult<(BaseItem Item, ItemCounts ItemCounts)> GetGenres(

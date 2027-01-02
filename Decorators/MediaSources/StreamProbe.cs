@@ -26,7 +26,8 @@ internal sealed class StreamProbe(
     Lazy<GelatoManager> manager,
     Lazy<IProviderManager> providerManager,
     RemuxDbService remuxDb,
-    GelatoCache cache
+    GelatoCache cache,
+    Timings timings
 )
 {
     private readonly IMediaSourceManager _inner = inner;
@@ -55,9 +56,10 @@ internal sealed class StreamProbe(
 
     /// <summary>
     /// Saves an item after its probe, as a writer of its movie/episode's rows. Not when it was
-    /// deleted while the probe ran: saving it would bring it back.
+    /// deleted while the probe ran: saving it would bring it back. Nor when
+    /// <paramref name="beforeSave"/> answers false.
     /// </summary>
-    internal Task SaveProbedAsync(BaseItem probed, Action? beforeSave, CancellationToken ct) =>
+    internal Task SaveProbedAsync(BaseItem probed, Func<bool>? beforeSave, CancellationToken ct) =>
         _manager.Value.RunExclusiveAsync(
             (probed as Video)?.PrimaryVersionId ?? probed.Id,
             async token =>
@@ -89,10 +91,27 @@ internal sealed class StreamProbe(
                     }
                 }
 
-                beforeSave?.Invoke();
+                if (beforeSave?.Invoke() is false)
+                    return;
+
                 await saved
                     .UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, token)
                     .ConfigureAwait(false);
+
+                // A library folder that leaves moves its movies and their rows without waiting for
+                // a writer. A save that crosses it puts the row back into the old folder, and
+                // Jellyfin deletes it with that one. The movie is moved before its rows.
+                if (
+                    saved is Video { PrimaryVersionId: { } primaryId } row
+                    && row.IsStreamRow()
+                    && _libraryManager.GetItemById(primaryId) is { } primary
+                    && primary.ParentId != row.ParentId
+                )
+                {
+                    row.ParentId = primary.ParentId;
+                    await row.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, token)
+                        .ConfigureAwait(false);
+                }
             },
             ct
         );
@@ -167,30 +186,35 @@ internal sealed class StreamProbe(
                 }
 
                 var libraryOptions = _libraryManager.GetLibraryOptions(row);
-                var before = remuxDb.GetStreams(rowId);
-                await ProbeStreamAsync(row, row.Path, CancellationToken.None)
+                if (remuxDb.GetRemuxDbDetails(row) is not { } before)
+                    return;
+
+                var answered = await ProbeStreamAsync(row, row.Path, false, CancellationToken.None)
                     .ConfigureAwait(false);
 
-                // As a writer of the movie's rows: a sync meanwhile may have deleted this one, and
-                // saving it would bring it back.
-                await _manager
-                    .Value.RunExclusiveAsync(
-                        row.PrimaryVersionId ?? rowId,
-                        async ct =>
+                await SaveProbedAsync(
+                        row,
+                        () =>
                         {
-                            if (_libraryManager.GetItemById(rowId) is null)
-                                return;
-
-                            if (!remuxDb.OnProbed(row, libraryOptions))
+                            if (answered && remuxDb.FoundClip(row))
                             {
-                                // A dead link: keep RemuxDB's, and try again on the next playback.
-                                remuxDb.RestoreStreams(rowId, before);
-                                return;
+                                remuxDb.RestoreOverClip(row, before);
+                                return true;
                             }
 
-                            remuxDb.CompareWithProbe(rowId, before, remuxDb.GetStreams(rowId));
-                            await row.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, ct)
-                                .ConfigureAwait(false);
+                            if (!answered || !remuxDb.OnProbed(row, libraryOptions))
+                            {
+                                // A dead link: keep RemuxDB's, and try again on the next playback.
+                                remuxDb.Restore(row, before);
+                                return false;
+                            }
+
+                            remuxDb.CompareWithProbe(
+                                rowId,
+                                before.Streams,
+                                remuxDb.GetStreams(rowId)
+                            );
+                            return true;
                         },
                         CancellationToken.None
                     )
@@ -207,7 +231,67 @@ internal sealed class StreamProbe(
         });
     }
 
-    internal async Task ProbeStreamAsync(Video owner, string streamUrl, CancellationToken ct)
+    /// <summary>Not when somebody set how much of a file is analysed themselves.</summary>
+    internal static bool AnalysesByDefault =>
+        GelatoPlugin.Instance?.Configuration.FFmpegAnalyzeDuration
+        == new Config.PluginConfiguration().FFmpegAnalyzeDuration;
+
+    /// <summary>By its name: a file whose header does not (TS) has to be searched for them.</summary>
+    private static bool ListsItsTracks(Video owner, string streamUrl)
+    {
+        var name = owner.GelatoData<string>("filename");
+        if (string.IsNullOrEmpty(name))
+            name = StreamLinks.AsHttpUri(streamUrl)?.AbsolutePath;
+        return Path.GetExtension(name)?.ToLowerInvariant() is ".mkv" or ".webm" or ".mp4" or ".m4v";
+    }
+
+    /// <summary>
+    /// Reads the stream's tracks and runtime into the row. False when the stream could not be
+    /// read: the row then still has what it had before, RemuxDB's details for one.
+    /// </summary>
+    /// <remarks>
+    /// One probe per row at a time. Two at once share the temporary file, and the second took the
+    /// first one's for the row's own path, put it back at its end, and the row was saved with it.
+    /// </remarks>
+    /// <param name="waited">Whether a playback waits for it.</param>
+    internal async Task<bool> ProbeStreamAsync(
+        Video owner,
+        string streamUrl,
+        bool waited,
+        CancellationToken ct
+    )
+    {
+        var answered = false;
+        await _probes
+            .RunQueuedAsync(
+                owner.Id,
+                async token =>
+                {
+                    var timing = timings.Start(TimedOperation.Probe, waited);
+                    try
+                    {
+                        answered = await ProbeAloneAsync(owner, streamUrl, token).ConfigureAwait(false);
+                    }
+                    // A player that went away says nothing; one ahead of playback is ended by its limit.
+                    catch (OperationCanceledException) when (!waited)
+                    {
+                        timing.TimedOut();
+                        throw;
+                    }
+                    if (answered)
+                        timing.Done();
+                    else
+                        timing.Failed();
+                },
+                ct
+            )
+            .ConfigureAwait(false);
+        return answered;
+    }
+
+    private readonly KeyLock _probes = new();
+
+    private async Task<bool> ProbeAloneAsync(Video owner, string streamUrl, CancellationToken ct)
     {
         // Named after the row, not the release: Jellyfin's probe takes subtitle files named like
         // the release, which is how Gelato saves them, into the row's streams at index 0 and
@@ -228,7 +312,9 @@ internal sealed class StreamProbe(
         // file held the click that long. The searches inside the probe find nothing, and the
         // download runs in the background once the probe is done.
         SubtitleManagerDecorator.Probing.Value = true;
+        MediaEncoderProxy.Shortly.Value = ListsItsTracks(owner, streamUrl) && AnalysesByDefault;
         var probed = false;
+        var answered = true;
         try
         {
             _log.LogInformation(
@@ -292,11 +378,13 @@ internal sealed class StreamProbe(
         }
         catch (Exception ex)
         {
+            answered = false;
             _log.LogError(ex, "Stream probe failed for {Id}", owner.Id);
         }
         finally
         {
             SubtitleManagerDecorator.Probing.Value = false;
+            MediaEncoderProxy.Shortly.Value = false;
             owner.Path = origPath;
             owner.IsShortcut = origShortcut;
             try
@@ -310,6 +398,7 @@ internal sealed class StreamProbe(
 
         if (probed)
             DownloadSubtitlesLater(owner.Id);
+        return answered;
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<

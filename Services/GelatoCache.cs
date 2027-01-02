@@ -42,7 +42,7 @@ public sealed class GelatoCache(ItemWriteCounter writes, ILogger<GelatoCache> lo
 
     // Emptied by a configuration save: they hold what the addon or the configuration answered.
 
-    /// <summary>The addon's metas, per addon URL and id.</summary>
+    /// <summary>The addon's metas, per addon URL, type and id.</summary>
     public static readonly CacheRegion Addon = new("addon", TimeSpan.FromMinutes(5), true);
 
     /// <summary>Which titles' streams were synced and when (<c>StreamTTL</c>).</summary>

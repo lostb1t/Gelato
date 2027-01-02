@@ -219,7 +219,8 @@ public class PersonActionFilter(
     )
     {
         var ct = ctx.HttpContext.RequestAborted;
-        var user = userManager.GetUserById(userId);
+        // An API key that names no user leaves the empty guid, which GetUserById throws on.
+        var user = userId == Guid.Empty ? null : userManager.GetUserById(userId);
         // Before the library's own answer, not beside it: a title opened from this page gets the
         // person with the refresh after its insert. Asked whether it lists the person after the
         // library had answered, it could be left out of both halves.
