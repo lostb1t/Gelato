@@ -418,6 +418,9 @@ public class PersonActionFilter(
         // people not refreshed yet, or a cast that left the person out) is listed here as that
         // item, as search answers with it, unless the user cannot see it or the unreleased filter
         // hides it from listings.
+        var hiddenPrivate = itemRepository is GelatoItemRepository privateRepository
+            ? privateRepository.GetPrivateIdsForUser(userId)
+            : new HashSet<Guid>();
         var result = new List<RemoteTitle>(titles.Count);
         var seen = new HashSet<Guid>();
         foreach (var title in titles)
@@ -438,7 +441,9 @@ public class PersonActionFilter(
                 continue;
             }
 
-            var visible = matches.FirstOrDefault(m => user is null || m.IsVisibleStandalone(user));
+            var visible = matches.FirstOrDefault(m =>
+                !hiddenPrivate.Contains(m.Id) && (user is null || m.IsVisibleStandalone(user))
+            );
             if (visible is not null && seen.Add(visible.Id))
                 result.Add(title with { Library = visible });
         }
