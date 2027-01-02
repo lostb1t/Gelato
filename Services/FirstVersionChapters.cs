@@ -23,15 +23,39 @@ public sealed class FirstVersionChapters(
     ItemIdLookup idLookup,
     IUserDataManager userDataManager,
     IHttpContextAccessor http,
+    ChapterNames names,
     Lazy<IMediaSourceManager> mediaSources
 )
 {
     /// <summary>
     /// Fills the chapters of the Gelato movies and episodes that have none of their own. A few
     /// queries for a whole list. A first version without chapters leaves its title without: another
-    /// version may be another cut.
+    /// version may be another cut. Chapters that are only numbered get their names from a version
+    /// with the same ones, those of a stream row asked for by itself too.
     /// </summary>
     public void Fill(IReadOnlyList<(BaseItemDto Dto, BaseItem Item)> titles, User? user)
+    {
+        var filled = FillTitles(titles, user);
+        var rows = titles.Where(t => t.Item is Video { PrimaryVersionId: not null } row && row.IsStreamRow());
+        names.Borrow(
+            [
+                .. filled
+                    .Concat(rows)
+                    .Where(t => t.Dto.Chapters is { Count: > 0 })
+                    .Select(t => new ChapterNames.Version(
+                        ((Video)t.Item).PrimaryVersionId ?? t.Item.Id,
+                        t.Item.GetPreferredMetadataLanguage(),
+                        t.Dto.Chapters
+                    )),
+            ]
+        );
+    }
+
+    /// <summary>The titles whose chapters are a version's.</summary>
+    private List<(BaseItemDto Dto, BaseItem Item)> FillTitles(
+        IReadOnlyList<(BaseItemDto Dto, BaseItem Item)> titles,
+        User? user
+    )
     {
         var videos = titles
             .Where(t =>
@@ -44,7 +68,7 @@ public sealed class FirstVersionChapters(
             .Select(t => (t.Dto, Video: (Video)t.Item))
             .ToList();
         if (videos.Count == 0)
-            return;
+            return [];
 
         // The answer lists the versions most of the time: the first one is at hand.
         var first = new Dictionary<Guid, MediaSourceInfo>();
@@ -82,6 +106,8 @@ public sealed class FirstVersionChapters(
                 }
             }
         }
+
+        return videos.ConvertAll(v => (v.Dto, (BaseItem)v.Video));
     }
 
     /// <summary>
