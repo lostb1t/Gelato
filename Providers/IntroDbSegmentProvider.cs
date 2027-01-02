@@ -88,6 +88,7 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
     private readonly ILibraryManager _libraryManager;
     private readonly IntroDbClient _introDbClient;
     private readonly IChapterRepository _chapters;
+    private readonly ChapterNames _names;
     private readonly SegmentLookups _lookups;
     private readonly GelatoCache _cache;
     private readonly ILogger<IntroDbSegmentProvider> _logger;
@@ -98,6 +99,7 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
     /// <param name="libraryManager">Library manager.</param>
     /// <param name="introDbClient">IntroDB client.</param>
     /// <param name="chapters">The rows' chapters, from RemuxDB or the probe of their file.</param>
+    /// <param name="names">Names for chapters the row's file only numbers.</param>
     /// <param name="lookups">What was found for each row before.</param>
     /// <param name="cache">Remembers the episodes IntroDB has no intro for.</param>
     /// <param name="logger">Logger.</param>
@@ -105,6 +107,7 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
         ILibraryManager libraryManager,
         IntroDbClient introDbClient,
         IChapterRepository chapters,
+        ChapterNames names,
         SegmentLookups lookups,
         GelatoCache cache,
         ILogger<IntroDbSegmentProvider> logger
@@ -113,6 +116,7 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
         ArgumentNullException.ThrowIfNull(libraryManager);
         ArgumentNullException.ThrowIfNull(introDbClient);
         ArgumentNullException.ThrowIfNull(chapters);
+        ArgumentNullException.ThrowIfNull(names);
         ArgumentNullException.ThrowIfNull(lookups);
         ArgumentNullException.ThrowIfNull(cache);
         ArgumentNullException.ThrowIfNull(logger);
@@ -120,6 +124,7 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
         _libraryManager = libraryManager;
         _introDbClient = introDbClient;
         _chapters = chapters;
+        _names = names;
         _lookups = lookups;
         _cache = cache;
         _logger = logger;
@@ -415,18 +420,24 @@ public class IntroDbSegmentProvider : IMediaSegmentProvider
             return segments;
         }
 
+        // English ones first: most of the titles looked for are.
+        if (row.PrimaryVersionId is { } title)
+        {
+            _names.Borrow([new ChapterNames.Version(title, "en", chapters)]);
+        }
+
         var taken = segments.Select(s => s.Type).ToHashSet();
         var result = new List<MediaSegmentDto>(segments);
         var added = 0;
         for (var i = 0; i < chapters.Count; i++)
         {
-            var title = chapters[i].Name?.Trim();
-            if (string.IsNullOrEmpty(title))
+            var name = chapters[i].Name?.Trim();
+            if (string.IsNullOrEmpty(name))
             {
                 continue;
             }
 
-            var type = ChapterTypes.FirstOrDefault(t => t.Title.IsMatch(title));
+            var type = ChapterTypes.FirstOrDefault(t => t.Title.IsMatch(name));
             if (type.Title is null || taken.Contains(type.Type))
             {
                 continue;
