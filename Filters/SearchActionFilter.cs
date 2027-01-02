@@ -31,6 +31,7 @@ public class SearchActionFilter(
     GelatoManager manager,
     LibraryFolderService libraryFolders,
     ParentalRatings parental,
+    Timings timings,
     ILogger<SearchActionFilter> log
 ) : IAsyncActionFilter, IOrderedFilter
 {
@@ -82,6 +83,7 @@ public class SearchActionFilter(
         // The catalogs are asked first and awaited after Jellyfin's own search has run: neither
         // half needs the other's answer, the library's takes 45 to 70 ms and the addon's 25 ms
         // to two seconds, so one after the other a search waited for both.
+        var timing = timings.Start(TimedOperation.Search);
         var addon = SearchMetasAsync(searchTerm, requestedTypes, cfg, stremio, userId, folders);
 
         // A client asks for every type it wants in one request: the web client's global search
@@ -96,8 +98,9 @@ public class SearchActionFilter(
         {
             (executed, listing) = await ListLibraryMatchesAsync(ctx, next, searchTerm, userId);
         }
-        catch
+        catch (Exception ex)
         {
+            timing.Failed(ex, ctx.HttpContext.RequestAborted);
             // Nobody awaits the addon's answer any more. Its failure was logged where it
             // happened; looking at it here keeps it from surfacing as an unobserved exception.
             _ = addon.ContinueWith(
@@ -109,7 +112,19 @@ public class SearchActionFilter(
 
         // Fails the request when no catalog answered, as before: after the library's half now,
         // whose answer is dropped with it.
-        var metas = await addon;
+        timing.Mark(TimedPhase.Library);
+        List<StremioMeta> metas;
+        try
+        {
+            metas = await addon;
+        }
+        catch (Exception ex)
+        {
+            timing.Mark(TimedPhase.Addon);
+            timing.Failed(ex, ctx.HttpContext.RequestAborted);
+            throw;
+        }
+        timing.Mark(TimedPhase.Addon);
 
         // The addon's result for a title the library already has and the library's own item are
         // the same title twice. The addon's half answers with the library's item where there is
@@ -137,6 +152,9 @@ public class SearchActionFilter(
                 .. listing.Where(id => !covered.Contains(id)).Select(id => new Result(id, null)),
             ];
         var paged = BuildPage([.. all.Skip(start).Take(limit)], options, FindUser(userId));
+
+        timing.Mark(TimedPhase.Answer);
+        timing.Done();
 
         // addon: what the addon's half answers with, after invalid and duplicate results are
         // dropped; owned: of those, titles the library already has; library: what the library

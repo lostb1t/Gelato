@@ -47,6 +47,7 @@ public sealed partial class SlowSubtitleFilter(
         )
             return;
         var plays = ShortPiecesFilter.PlayingOf(ctx, answer);
+        using var phase = Timing.Of(ctx.HttpContext)?.In(TimedPhase.Subtitles);
         foreach (var source in answer.MediaSources)
         {
             if (

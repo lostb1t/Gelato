@@ -14,6 +14,7 @@ namespace Gelato.Controllers;
 public class HealthController(
     HealthService health,
     HealthReport report,
+    Timings timings,
     ILogger<HealthController> logger
 ) : ControllerBase
 {
@@ -32,7 +33,7 @@ public class HealthController(
                 Import = import,
                 Counts = counts,
                 Hidden = health.GetHidden(),
-                Lookups = health.GetLookups(),
+                Timings = timings.Summarize(),
                 Milliseconds = watch.ElapsedMilliseconds,
             }
         );

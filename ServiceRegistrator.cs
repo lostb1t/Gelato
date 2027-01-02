@@ -52,6 +52,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<ParentalRatings>();
         services.AddSingleton<MediaSegmentFilter>();
         services.AddSingleton<ShortPiecesFilter>();
+        services.AddSingleton<PlaybackTimingFilter>();
         services.AddSingleton<ResumeStartFilter>();
         services.AddSingleton<SlowSubtitleFilter>();
         services.AddSingleton<LibraryStructureFilter>();
@@ -82,7 +83,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<CatalogService>();
         services.AddSingleton<CatalogImportService>();
         services.AddSingleton<LibraryFolderService>();
-        services.AddSingleton<StreamSyncLog>();
+        services.AddSingleton<Timings>();
         services.AddSingleton<PreviewFiles>();
         services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<PreviewFiles>());
         services.AddSingleton<KeptBytes>();
@@ -217,6 +218,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
 
         services.PostConfigure<Microsoft.AspNetCore.Mvc.MvcOptions>(o =>
         {
+            o.Filters.AddService<PlaybackTimingFilter>(order: -1);
             o.Filters.AddService<InsertActionFilter>(order: 1);
             o.Filters.AddService<SearchActionFilter>(order: 2);
             o.Filters.AddService<PersonActionFilter>(order: 2);

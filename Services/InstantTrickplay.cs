@@ -39,6 +39,7 @@ public sealed class InstantTrickplay(
     Lazy<IMediaSourceManager> sources,
     IHttpContextAccessor request,
     IChapterRepository chapters,
+    Timings timings,
     ILogger<InstantTrickplay> log
 ) : IHostedService
 {
@@ -383,6 +384,8 @@ public sealed class InstantTrickplay(
 
         var stream = Of(row, info);
         var watch = Stopwatch.StartNew();
+        // Ended only for one that had to be made, and that somebody stayed for.
+        var timing = timings.Start(TimedOperation.Preview);
         var device = request.ReadRequest(ctx => ctx.User.FindFirst("Jellyfin-DeviceId")?.Value, null) ?? "";
         var asker = stream.AskerOf(device);
         var all =
@@ -428,12 +431,20 @@ public sealed class InstantTrickplay(
                     near is null ? "passed by" : "one from close by",
                     watch.ElapsedMilliseconds
                 );
+                if (near is not null)
+                    timing.Done();
                 return Instead(near);
             }
             await Task.WhenAny(made, Task.Delay(40)).ConfigureAwait(false);
         }
 
         var ok = made.IsCompletedSuccessfully && made.Result;
+        if (ok)
+            timing.Done();
+        else if (made.IsCompleted)
+            timing.Failed();
+        else
+            timing.TimedOut();
         _log.LogDebug("Preview {Index}: {Result} after {Ms} ms", index, ok ? "made" : "none", watch.ElapsedMilliseconds);
         return ok ? Itself(stream.FileOf(index)) : Closest(12);
 

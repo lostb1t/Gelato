@@ -64,6 +64,7 @@ public sealed class ShortPiecesFilter(InstantTrickplay previews) : IAsyncActionF
 
         var plays = PlayingOf(ctx, answer);
 
+        using var phase = Timing.Of(ctx.HttpContext)?.In(TimedPhase.Index);
         foreach (var source in answer.MediaSources)
         {
             if (

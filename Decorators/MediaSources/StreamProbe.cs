@@ -26,7 +26,8 @@ internal sealed class StreamProbe(
     Lazy<GelatoManager> manager,
     Lazy<IProviderManager> providerManager,
     RemuxDbService remuxDb,
-    GelatoCache cache
+    GelatoCache cache,
+    Timings timings
 )
 {
     private readonly IMediaSourceManager _inner = inner;
@@ -188,7 +189,7 @@ internal sealed class StreamProbe(
                 if (remuxDb.GetRemuxDbDetails(row) is not { } before)
                     return;
 
-                var answered = await ProbeStreamAsync(row, row.Path, CancellationToken.None)
+                var answered = await ProbeStreamAsync(row, row.Path, false, CancellationToken.None)
                     .ConfigureAwait(false);
 
                 await SaveProbedAsync(
@@ -252,14 +253,36 @@ internal sealed class StreamProbe(
     /// One probe per row at a time. Two at once share the temporary file, and the second took the
     /// first one's for the row's own path, put it back at its end, and the row was saved with it.
     /// </remarks>
-    internal async Task<bool> ProbeStreamAsync(Video owner, string streamUrl, CancellationToken ct)
+    /// <param name="waited">Whether a playback waits for it.</param>
+    internal async Task<bool> ProbeStreamAsync(
+        Video owner,
+        string streamUrl,
+        bool waited,
+        CancellationToken ct
+    )
     {
         var answered = false;
         await _probes
             .RunQueuedAsync(
                 owner.Id,
                 async token =>
-                    answered = await ProbeAloneAsync(owner, streamUrl, token).ConfigureAwait(false),
+                {
+                    var timing = timings.Start(TimedOperation.Probe, waited);
+                    try
+                    {
+                        answered = await ProbeAloneAsync(owner, streamUrl, token).ConfigureAwait(false);
+                    }
+                    // A player that went away says nothing; one ahead of playback is ended by its limit.
+                    catch (OperationCanceledException) when (!waited)
+                    {
+                        timing.TimedOut();
+                        throw;
+                    }
+                    if (answered)
+                        timing.Done();
+                    else
+                        timing.Failed();
+                },
                 ct
             )
             .ConfigureAwait(false);
